@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: quotax
+  datasource:
+    url: ${QUOTAX_DB_URL:jdbc:mysql://127.0.0.1:3306/quotax?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}
+    username: ${QUOTAX_DB_USER:quotax}
+    password: ${QUOTAX_DB_PASSWORD}
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+server:
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: ${QUOTAX_SECURE_COOKIE:false}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+mybatis-plus:
+  global-config:
+    banner: false
+quotax:
+  operator:
+    username: ${QUOTAX_OPERATOR_USERNAME:operator}
+    password: ${QUOTAX_OPERATOR_PASSWORD}

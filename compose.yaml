@@ -1,0 +1,34 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: quotax
+      MYSQL_USER: quotax
+      MYSQL_PASSWORD: ${QUOTAX_DB_PASSWORD:?Set QUOTAX_DB_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  backend:
+    build: ./backend
+    environment:
+      QUOTAX_DB_URL: jdbc:mysql://mysql:3306/quotax?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED
+      QUOTAX_DB_PASSWORD: ${QUOTAX_DB_PASSWORD:?Set QUOTAX_DB_PASSWORD in .env}
+      QUOTAX_OPERATOR_USERNAME: ${QUOTAX_OPERATOR_USERNAME:-operator}
+      QUOTAX_OPERATOR_PASSWORD: ${QUOTAX_OPERATOR_PASSWORD:?Set QUOTAX_OPERATOR_PASSWORD in .env}
+    depends_on:
+      mysql:
+        condition: service_healthy
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  mysql-data:
