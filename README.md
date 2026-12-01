@@ -3,6 +3,17 @@
 <p align="center">面向 API 应用的额度管理与流水审计系统</p>
 
 <p align="center">
+  <img alt="Java 21" src="https://img.shields.io/badge/Java-21-E76F00?style=flat-square&amp;logo=openjdk&amp;logoColor=white">
+  <img alt="Spring Boot 3.5" src="https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?style=flat-square&amp;logo=springboot&amp;logoColor=white">
+  <img alt="MySQL 8.4" src="https://img.shields.io/badge/MySQL-8.4-4479A1?style=flat-square&amp;logo=mysql&amp;logoColor=white">
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-DC382D?style=flat-square&amp;logo=redis&amp;logoColor=white">
+  <img alt="RocketMQ" src="https://img.shields.io/badge/RocketMQ-B45309?style=flat-square&amp;logo=apacherocketmq&amp;logoColor=white">
+  <img alt="Vue 3.5" src="https://img.shields.io/badge/Vue-3.5-42B883?style=flat-square&amp;logo=vuedotjs&amp;logoColor=white">
+  <img alt="TypeScript 5.9" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white">
+  <img alt="Vite 8" src="https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&amp;logo=vite&amp;logoColor=white">
+</p>
+
+<p align="center">
   <a href="#项目概述">项目概述</a> ·
   <a href="#功能介绍">功能介绍</a> ·
   <a href="#技术亮点">技术亮点</a> ·
