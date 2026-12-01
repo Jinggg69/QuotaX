@@ -2,6 +2,7 @@ param([string]$BaseUrl = 'http://localhost:8080')
 $ErrorActionPreference = 'Stop'
 if (-not $env:QUOTAX_OPERATOR_PASSWORD) { throw 'Set QUOTAX_OPERATOR_PASSWORD first.' }
 
+# 执行 HTTP 请求并断言响应状态码与预期一致。
 function Assert-Status([int]$Expected, [scriptblock]$Request) {
     try { $actual = (& $Request).StatusCode }
     catch {
@@ -15,6 +16,7 @@ $admin = "$BaseUrl/admin/v1"
 Assert-Status 200 { Invoke-WebRequest "$BaseUrl/actuator/health" -UseBasicParsing }
 Assert-Status 200 { Invoke-WebRequest "$BaseUrl/v3/api-docs" -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/apps" -UseBasicParsing }
+Assert-Status 401 { Invoke-WebRequest "$admin/quota" -UseBasicParsing }
 $csrf = Invoke-RestMethod "$admin/session/csrf" -SessionVariable session
 $headers = @{}
 $headers[$csrf.headerName] = $csrf.token
@@ -30,7 +32,14 @@ $app = Invoke-RestMethod "$admin/apps" -Method Post -WebSession $session -Header
 $key = Invoke-RestMethod "$admin/apps/$($app.id)/keys" -Method Post -WebSession $session -Headers $headers
 $listed = Invoke-RestMethod "$admin/apps/$($app.id)/keys" -WebSession $session
 if (($listed | ConvertTo-Json -Depth 4).Contains($key.secret)) { throw 'Key listing exposed a secret' }
-Assert-Status 501 { Invoke-WebRequest "$admin/quota" -WebSession $session -UseBasicParsing }
+$balanceResponse = Invoke-WebRequest "$admin/quota" -WebSession $session -UseBasicParsing
+if ($balanceResponse.StatusCode -ne 200) { throw 'Expected HTTP 200 from the quota balance endpoint' }
+$balance = $balanceResponse.Content | ConvertFrom-Json
+foreach ($field in @('available', 'held', 'version')) {
+    if ($balance.$field -isnot [string] -or $balance.$field -notmatch '^(0|[1-9][0-9]*)$') {
+        throw "Expected quota balance field $field to contain a non-negative integer string"
+    }
+}
 Assert-Status 401 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -WebSession $session -UseBasicParsing }
 $bearer = @{Authorization = "Bearer $($key.secret)"}
 Assert-Status 501 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -Headers $bearer -UseBasicParsing }

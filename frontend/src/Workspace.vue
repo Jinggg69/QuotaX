@@ -7,6 +7,7 @@ const status = ref(props.endpoint ? '加载中' : '待接入')
 const error = ref('')
 const result = ref<unknown>()
 
+// 加载当前业务页面的数据，并区分待接入状态和请求错误。
 onMounted(async () => {
   if (!props.endpoint) return
   try {

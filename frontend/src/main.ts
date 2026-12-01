@@ -17,6 +17,7 @@ export const sections = [
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    // 将管理台各栏目映射为对应页面路由和组件参数。
     ...sections.map(section => ({
       path: section.path,
       component: section.path === '/apps' ? Apps : Workspace,

@@ -9,10 +9,12 @@ const password = ref('')
 const busy = ref(true)
 const error = ref('')
 
+// 读取已登录运营人员的会话信息。
 async function session() {
   operator.value = (await api<{ username: string }>('/session')).username
 }
 
+// 页面加载时恢复登录状态，并显示会话检查中发生的其他错误。
 onMounted(async () => {
   try { await session() }
   catch (e) {
@@ -20,6 +22,7 @@ onMounted(async () => {
   } finally { busy.value = false }
 })
 
+// 提交登录表单，刷新会话并清除页面中暂存的密码。
 async function login() {
   busy.value = true
   error.value = ''
@@ -32,6 +35,7 @@ async function login() {
   finally { busy.value = false; password.value = '' }
 }
 
+// 退出运营会话，并将登录状态切回登录页。
 async function logout() {
   busy.value = true
   error.value = ''

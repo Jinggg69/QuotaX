@@ -15,8 +15,10 @@ const busy = ref(true)
 const error = ref('')
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' })
 
+// 组装指定应用的 API Key 管理接口路径。
 function keyPath(id: string) { return `/apps/${id}/keys` }
 
+// 执行管理操作，并统一处理忙碌状态和错误提示。
 async function run(action: () => Promise<void>) {
   busy.value = true
   error.value = ''
@@ -25,6 +27,7 @@ async function run(action: () => Promise<void>) {
   finally { busy.value = false }
 }
 
+// 切换选中的应用，清除上一应用的 Key 明文并加载列表。
 async function show(app: Application) {
   selected.value = app
   issued.value = undefined
@@ -32,11 +35,13 @@ async function show(app: Application) {
   keys.value = await api<Key[]>(keyPath(app.id))
 }
 
+// 页面加载时获取应用列表，并选中第一个应用。
 onMounted(() => run(async () => {
   apps.value = await api<Application[]>('/apps')
   if (apps.value.length) await show(apps.value[0])
 }))
 
+// 创建应用并将其设为当前选中的应用。
 function add() {
   return run(async () => {
     const app = await change<Application>('/apps', 'POST', { name: name.value.trim() })
@@ -46,6 +51,7 @@ function add() {
   })
 }
 
+// 为指定应用签发 Key，展示明文并刷新列表。
 function issue(app: Application) {
   return run(async () => {
     issued.value = await change<IssuedKey>(keyPath(app.id), 'POST')
@@ -53,6 +59,7 @@ function issue(app: Application) {
   })
 }
 
+// 确认后吊销指定 Key，清除相关明文并刷新列表。
 function revoke(app: Application, key: Key) {
   if (!window.confirm(`吊销 ${key.keyPrefix}？该 Key 将无法继续使用。`)) return
   return run(async () => {

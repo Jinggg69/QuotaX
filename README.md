@@ -4,7 +4,10 @@ QuotaX 用于记录 API 调用的用量、预占和结算额度，并生成可�
 
 | 目录 | 用途 |
 | --- | --- |
-| `backend/` | Java 21、Spring Boot 模块化单体后端 |
+| `backend/` | Java 21、Spring Boot 后端的 Maven 父工程 |
+| `backend/quotax-common/` | 共享常量 |
+| `backend/quotax-pojo/` | DTO、数据库实体和接口响应对象 |
+| `backend/quotax-server/` | Spring Boot 应用、业务模块和数据库迁移 |
 | `frontend/` | Vue 3、TypeScript 管理台 |
 | `docs/` | [首版需求文档](docs/requirements.md)与项目初步设计 |
 
@@ -12,7 +15,7 @@ QuotaX 用于记录 API 调用的用量、预占和结算额度，并生成可�
 
 ## 第一阶段
 
-管理台已接入运营登录、应用创建、API Key 签发与吊销。额度、调用、用量、账单和对账接口已挂载，当前返回 `501 NOT_IMPLEMENTED`。迁移创建应用、密钥和初始余额为 0 的共享账户。
+管理台已接入运营登录、应用创建、API Key 签发与吊销，以及共享账户余额查询。额度发放、流水、调用、用量、账单和对账接口当前返回 `501 NOT_IMPLEMENTED`。迁移创建应用、密钥和初始余额为 0 的共享账户。
 
 ### Docker Compose
 
@@ -38,7 +41,8 @@ GRANT ALL PRIVILEGES ON quotax.* TO 'quotax'@'127.0.0.1';
 $env:QUOTAX_DB_PASSWORD = Read-Host 'QuotaX 数据库密码'
 $env:QUOTAX_OPERATOR_PASSWORD = Read-Host '运营登录密码'
 Set-Location backend
-.\mvnw.cmd spring-boot:run
+.\mvnw.cmd package
+java -jar .\quotax-server\target\quotax-server.jar
 ```
 
 另开一个终端，从仓库根目录启动管理台。
@@ -53,7 +57,7 @@ npm.cmd run dev
 
 ### 验证与接手
 
-在独立测试库上启动后端，从仓库根目录运行 `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1`。脚本从当前终端读取运营凭证，验证健康检查、登录、CSRF、应用创建、Key 签发与吊销、鉴权隔离以及占位响应。脚本会在该库创建一个测试应用。前端用 `npm.cmd run build` 执行类型检查和生产构建。
+在独立测试库上启动后端，从仓库根目录运行 `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1`。脚本从当前终端读取运营凭证，验证健康检查、登录、CSRF、应用创建、Key 签发与吊销、余额查询、鉴权隔离以及占位响应。脚本会在该库创建一个测试应用。前端用 `npm.cmd run build` 执行类型检查和生产构建。
 
 | 模块 | 后续入口 |
 | --- | --- |

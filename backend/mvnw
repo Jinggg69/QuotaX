@@ -33,15 +33,18 @@ set -euf
 [ "${MVNW_VERBOSE-}" != debug ] || set -x
 
 # OS specific support.
+# 直接返回当前平台可使用的路径。
 native_path() { printf %s\\n "$1"; }
 case "$(uname)" in
 CYGWIN* | MINGW*)
   [ -z "${JAVA_HOME-}" ] || JAVA_HOME="$(cygpath --unix "$JAVA_HOME")"
+  # 在 Cygwin 或 MinGW 下将路径转换为 Windows 格式。
   native_path() { cygpath --path --windows "$1"; }
   ;;
 esac
 
 # set JAVACMD and JAVACCMD
+# 根据 JAVA_HOME 或 PATH 定位并验证 Java 与 javac。
 set_java_home() {
   # For Cygwin and MinGW, ensure paths are in Unix format before anything is touched
   if [ -n "${JAVA_HOME-}" ]; then
@@ -79,6 +82,7 @@ set_java_home() {
 }
 
 # hash string like Java String::hashCode
+# 按 Java 字符串哈希规则计算 Maven 分发包缓存目录的标识。
 hash_string() {
   str="${1:-}" h=0
   while [ -n "$str" ]; do
@@ -89,14 +93,18 @@ hash_string() {
   printf %x\\n $h
 }
 
+# 默认丢弃详细日志。
 verbose() { :; }
+# 启用详细日志时替换输出函数，以便显示启动过程。
 [ "${MVNW_VERBOSE-}" != true ] || verbose() { printf %s\\n "${1-}"; }
 
+# 将错误写入标准错误并结束启动脚本。
 die() {
   printf %s\\n "$1" >&2
   exit 1
 }
 
+# 移除配置值中的空白字符。
 trim() {
   # MWRAPPER-139:
   #   Trims trailing and leading whitespace, carriage returns, tabs, and linefeeds.
@@ -145,6 +153,7 @@ distributionUrlNameMain="${distributionUrlNameMain%-bin}"
 MAVEN_USER_HOME="${MAVEN_USER_HOME:-${HOME}/.m2}"
 MAVEN_HOME="${MAVEN_USER_HOME}/wrapper/dists/${distributionUrlNameMain-}/$(hash_string "$distributionUrl")"
 
+# 清除包装器专用环境变量后启动 Maven 并转发参数。
 exec_maven() {
   unset MVNW_VERBOSE MVNW_USERNAME MVNW_PASSWORD MVNW_REPOURL || :
   exec "$MAVEN_HOME/bin/$MVN_CMD" "$@" || die "cannot exec $MAVEN_HOME/bin/$MVN_CMD"
@@ -162,6 +171,7 @@ esac
 
 # prepare tmp dir
 if TMP_DOWNLOAD_DIR="$(mktemp -d)" && [ -d "$TMP_DOWNLOAD_DIR" ]; then
+  # 退出或收到信号时清理临时下载目录。
   clean() { rm -rf -- "$TMP_DOWNLOAD_DIR"; }
   trap clean HUP INT TERM EXIT
 else
