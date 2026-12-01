@@ -40,6 +40,42 @@ foreach ($field in @('available', 'held', 'version')) {
         throw "Expected quota balance field $field to contain a non-negative integer string"
     }
 }
+$grantInput = @{
+    operationId = "smoke-grant-$([guid]::NewGuid())"
+    points = '100'
+    reason = 'Quota smoke check'
+}
+$grantBody = $grantInput | ConvertTo-Json -Compress
+$firstGrant = Invoke-RestMethod "$admin/grants" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $grantBody
+$repeatGrant = Invoke-RestMethod "$admin/grants" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $grantBody
+if ($firstGrant.operationId -ne $grantInput.operationId -or -not $firstGrant.ledgerId -or
+    $repeatGrant.ledgerId -ne $firstGrant.ledgerId -or
+    ($repeatGrant.balance | ConvertTo-Json -Compress) -cne ($firstGrant.balance | ConvertTo-Json -Compress)) {
+    throw 'Grant retry did not return the original receipt'
+}
+$currentBalance = Invoke-RestMethod "$admin/quota" -WebSession $session
+if ($currentBalance.available -cne [string]([long]$balance.available + 100) -or
+    $currentBalance.held -cne $balance.held -or
+    $currentBalance.version -cne [string]([long]$balance.version + 1)) {
+    throw 'Grant did not increase the balance exactly once'
+}
+$allEntries = Invoke-RestMethod "$admin/ledger" -WebSession $session
+$entries = @($allEntries | Where-Object { $_.reference -ceq $grantInput.operationId })
+if ($entries.Count -ne 1 -or $entries[0].id -ne $firstGrant.ledgerId -or
+    $entries[0].action -ne 'GRANT' -or $entries[0].chargedPoints -cne '0' -or
+    $entries[0].before.available -cne $balance.available -or
+    $entries[0].after.available -cne $currentBalance.available) {
+    throw 'Grant ledger does not match its balance change'
+}
+$date = $entries[0].bookDay
+$datedEntries = Invoke-RestMethod "$admin/ledger?date=$date" -WebSession $session
+$appEntries = Invoke-RestMethod "$admin/ledger?appId=$($app.id)&date=$date" -WebSession $session
+if ($firstGrant.ledgerId -notin $datedEntries.id -or $firstGrant.ledgerId -in $appEntries.id) {
+    throw 'Shared grant did not match ledger date or application filtering'
+}
+$grantInput.points = '101'
+$conflictBody = $grantInput | ConvertTo-Json -Compress
+Assert-Status 409 { Invoke-WebRequest "$admin/grants" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $conflictBody -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -WebSession $session -UseBasicParsing }
 $bearer = @{Authorization = "Bearer $($key.secret)"}
 Assert-Status 501 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -Headers $bearer -UseBasicParsing }
