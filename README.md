@@ -1,41 +1,161 @@
-# QuotaX
+<h1 align="center">QuotaX</h1>
 
-QuotaX 用于记录 API 调用的用量、预占和结算额度，并生成可核对的账单。
+<p align="center">面向 API 应用的额度管理与流水审计系统</p>
 
-| 目录 | 用途 |
-| --- | --- |
-| `backend/` | Java 21、Spring Boot 后端的 Maven 父工程 |
-| `backend/quotax-common/` | 共享常量 |
-| `backend/quotax-pojo/` | DTO、数据库实体和接口响应对象 |
+<p align="center">
+  <a href="#项目概述">项目概述</a> ·
+  <a href="#功能介绍">功能介绍</a> ·
+  <a href="#技术亮点">技术亮点</a> ·
+  <a href="#技术栈">技术栈</a> ·
+  <a href="#本地开发">本地开发</a>
+</p>
+
+## 项目概述
+
+QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。团队可以把摘要等 AI 能力开放给客服、会议纪要等业务系统，为每个应用分配独立的 API Key，并用共享额度账户统一控制 API 消费。
+
+从一次请求进入系统，到额度预占、计量结算，再到日账单和差异复核，QuotaX 用请求号串联调用、回执和额度流水。调用方可以查询自己的请求状态和扣费结果，运营人员可以掌握整体消耗，也可以从账单追溯到单笔调用，核对费用是怎么产生的。
+
+| 目录                     | 用途                                   |
+| ------------------------ | -------------------------------------- |
+| `backend/quotax-common/` | 接口路径、错误码和业务规则常量         |
+| `backend/quotax-pojo/`   | 请求 DTO、数据库实体和响应 VO          |
 | `backend/quotax-server/` | Spring Boot 应用、业务模块和数据库迁移 |
-| `frontend/` | Vue 3、TypeScript 管理台 |
-| `docs/` | [首版需求文档](docs/requirements.md)与项目初步设计 |
+| `frontend/`              | 运营管理台                             |
+| `scripts/`               | 接口冒烟验证脚本                       |
 
-前后端共用一个 Git 仓库。稳定版本保存在 `main`，首轮开发使用 `codex/quota-mvp`，验证通过后合并到 `main`。
+## 功能介绍
 
-## 第一阶段
+### 应用接入
 
-管理台已接入运营登录、应用创建、API Key 签发与吊销，以及共享账户余额查询。额度发放、流水、调用、用量、账单和对账接口当前返回 `501 NOT_IMPLEMENTED`。迁移创建应用、密钥和初始余额为 0 的共享账户。
+运营人员在管理台登记客服、会议纪要等业务应用。接入后，调用方可以发起 API 请求，并查询本应用的请求状态、结果和费用。
 
-### Docker Compose
+### API Key
 
-把 `.env.example` 复制为 `.env`，填写数据库密码和运营密码，然后启动。
+每把 Key 绑定一个应用，运营人员可按应用签发和吊销。密钥明文只在签发时展示，之后可在列表里查看前缀和状态。
+
+### 共享额度
+
+应用共用一个额度账户。运营人员可以发放点数，查看还有多少额度可用、多少已冻结。请求发往上游前，QuotaX 会先按预计最高费用预占额度。余额不足时，系统会拒绝这笔调用。
+
+### 调用计量
+
+按次接口使用固定单价。按 Token 计费的接口以回执为准，分别计算输入和输出 Token 的费用。
+
+### 额度结算
+
+拿到成功回执后，从预占额度中扣除实际费用，再把这笔预占剩下的点数转回可用额度。确认调用无需扣费时，全额释放该笔预占。
+
+### 异常恢复
+
+调用超时、回执缺失或费用超过预占时，先保留这笔冻结额度。后台继续核验回执，确认结果后再结算或释放。
+
+### 用量查询
+
+运营人员可以按应用、日期和状态筛选调用，查看每笔请求的用量、预占额度和实扣点数。
+
+### 额度流水
+
+发放、预占、结算和释放都会留下流水。每条记录保留变更前后的余额，可以查清这笔操作改了多少点数。
+
+### 日账单
+
+按入账日汇总各应用的费用。打开一笔账单明细，就能查到对应的请求、回执和结算流水。影响账单金额或明细的差异通过复核后，账单才会发布。
+
+### 自动对账
+
+系统核对上游回执、请求状态、结算流水和账单汇总。发现金额不符、记录缺失或重复扣费时，生成差异待办。
+
+### 差异待办
+
+运营人员可以打开差异记录查看关联凭证，跟进超期请求和有争议的费用，并记录复核结论。
+
+## 技术亮点
+
+### Redis 限流
+
+在 API 入口用 Redis 限制请求速率，减轻突发流量对上游服务的影响。
+
+### RocketMQ 事件投递
+
+业务事件通过 RocketMQ 投递给下游消费者。消费者独立处理消息，API 可以先返回响应。
+
+### 数据库事务
+
+共享余额、请求状态和额度流水在同一事务内更新。一笔账务操作成功时，相关记录一起生效。
+
+### 共享账户行锁
+
+处理预占时，先锁定共享账户记录，再读取余额。并发请求据此使用更新后的可用额度，避免重复占用同一笔点数。
+
+### 幂等处理
+
+额度发放按操作号去重，API 调用按应用和请求号去重。用原编号和相同参数重试时，系统返回已有记录。复用原编号提交不同参数会返回冲突。出账任务和对账任务重复执行时，也分别复用当天的账单和已有的差异待办。
+
+### 计价快照
+
+预占时保存当时的计价规则。即使单价中途调整，结算仍会用原来的规则和回执中的实际用量算出费用。
+
+### 整数点数
+
+额度用整数点数计算。接口传十进制字符串，前端读取大额点数时可以保留完整精度。
+
+### 调用状态
+
+一笔调用可以处于处理中、待核验、已结算或已释放。恢复任务用原请求号核验回执，单笔预占最多完成一次结算或释放。
+
+### 结算入账日
+
+日账单以实际结算发生的上海时间日期为准。比如请求在午夜前发起、次日结算，明细保留原调用时间，扣费计入次日账单。
+
+### 运营会话
+
+运营接口通过登录会话识别操作人，写操作校验 CSRF Token。
+
+### API Key 鉴权
+
+调用方通过 Bearer API Key 鉴权。服务端存储 Key 的 SHA-256 摘要，按摘要匹配应用，再将查询范围限定在该应用内。
+
+## 技术栈
+
+| 层级               | 技术                                                    |
+| ------------------ | ------------------------------------------------------- |
+| 后端               | Java 21、Spring Boot 3.5、Spring Security、Maven 多模块 |
+| 数据库             | MySQL 8.4、MyBatis-Plus、Flyway                         |
+| 中间件             | Redis（接口限流）、RocketMQ（异步业务事件）             |
+| 前端               | Vue 3、Vue Router 4、TypeScript 5、Vite 8               |
+| 接口文档与健康检查 | Springdoc OpenAPI、Swagger UI、Spring Boot Actuator     |
+| 容器与代理         | Docker Compose、Nginx                                   |
+
+## 本地开发
+
+### 使用 Docker Compose
+
+安装 Docker 和 Docker Compose。首次启动前，在仓库根目录将 `.env.example` 复制为 `.env`，填写 `QUOTAX_DB_PASSWORD` 和 `QUOTAX_OPERATOR_PASSWORD`。运营用户名默认为 `operator`，可通过 `QUOTAX_OPERATOR_USERNAME` 修改。
+
+```powershell
+Copy-Item .env.example .env
+```
+
+保存配置后，在仓库根目录运行以下命令。Compose 会启动 MySQL、后端和管理台。
 
 ```sh
 docker compose up --build
 ```
 
-启动后打开 [管理台](http://localhost:8080)、[API 文档](http://localhost:8080/swagger-ui/index.html) 或 [健康检查](http://localhost:8080/actuator/health)。默认运营用户名是 `operator`。Compose 将 MySQL 留在容器网络中，管理台绑定到本机。
+服务启动后可访问 [运营管理台](http://localhost:8080)、[Swagger UI](http://localhost:8080/swagger-ui/index.html) 和 [健康检查](http://localhost:8080/actuator/health)。
 
-### Windows 本机
+### Windows 分别启动前后端
 
-需要 Java 21、MySQL 8.4 和 Node.js 22.12+。先在本机 MySQL 中为 QuotaX 创建独立的 `quotax` 库及 `quotax` 用户，并授予该库的迁移及读写权限。若数据库地址、端口、库名或用户名不同，设置 `QUOTAX_DB_URL` 和 `QUOTAX_DB_USER`。
+准备 JDK 21、MySQL 8.4 和 Node.js 20.19+（20.x）或 22.12+。在本机 MySQL 中执行以下 SQL，使用你自己的数据库密码替换示例值。
 
 ```sql
 CREATE DATABASE quotax CHARACTER SET utf8mb4;
 CREATE USER 'quotax'@'127.0.0.1' IDENTIFIED BY 'replace-with-your-db-password';
 GRANT ALL PRIVILEGES ON quotax.* TO 'quotax'@'127.0.0.1';
 ```
+
+在仓库根目录打开 PowerShell，设置凭据并启动后端。若数据库连接地址或用户名与默认值不同，可设置 `QUOTAX_DB_URL` 或 `QUOTAX_DB_USER`。
 
 ```powershell
 $env:QUOTAX_DB_PASSWORD = Read-Host 'QuotaX 数据库密码'
@@ -45,7 +165,7 @@ Set-Location backend
 java -jar .\quotax-server\target\quotax-server.jar
 ```
 
-另开一个终端，从仓库根目录启动管理台。
+另开一个终端，从仓库根目录启动前端。
 
 ```powershell
 Set-Location frontend
@@ -53,17 +173,15 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-打开 [开发管理台](http://localhost:5173)。Vite 将 API 请求代理到本机的 8080 端口。首次运行时，Maven Wrapper 和 npm 会下载依赖。
+打开 [开发管理台](http://localhost:5173)。Vite 将接口请求代理到本机的 8080 端口。
 
-### 验证与接手
+### 验证
 
-在独立测试库上启动后端，从仓库根目录运行 `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1`。脚本从当前终端读取运营凭证，验证健康检查、登录、CSRF、应用创建、Key 签发与吊销、余额查询、鉴权隔离以及占位响应。脚本会在该库创建一个测试应用。前端用 `npm.cmd run build` 执行类型检查和生产构建。
+在独立测试库上启动服务后，从仓库根目录运行以下命令。脚本使用当前终端的运营凭据，会创建测试应用并发放 100 点额度。如果运营用户名有调整，也需设置 `QUOTAX_OPERATOR_USERNAME`。
 
-| 模块 | 后续入口 |
-| --- | --- |
-| 额度 | `QuotaService` 实现余额、发放和流水查询，并承接预占、结算和释放事务。 |
-| 调用、计价、回执 | `CallService` 编排调用并按 Key 绑定的应用查询。定价与上游边界在 `PricingPolicy` 和 `ProviderGateway`，演示入口在 `DemoController`。 |
-| 恢复 | `RecoveryService` 是定时核验入口，后续接入扫描与调度。 |
-| 账单与对账 | `BillingService` 实现用量、正式账单、当日预览和明细。差异规则及操作接入 `ReconciliationService`。 |
+```powershell
+$env:QUOTAX_OPERATOR_PASSWORD = Read-Host '运营登录密码'
+.\scripts\smoke.ps1
+```
 
-后续按需添加 Flyway 迁移，从 `V2` 开始引入预占单、回执、账本、账单与差异表。运营接口使用会话，写操作先从 `GET /admin/v1/session/csrf` 取得请求头。登录使用表单提交至 `POST /admin/v1/session/login`，登录成功后需要重新读取 CSRF Token。调用接口用 `Authorization: Bearer <key>`，发起调用还需传 `Idempotency-Key`。
+在 `frontend/` 下运行 `npm.cmd run build`，可执行前端类型检查和生产构建。
