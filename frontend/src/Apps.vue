@@ -73,7 +73,6 @@ function revoke(app: Application, key: Key) {
 <template>
   <header class="page-title">
     <h1>应用与 Key</h1>
-    <p>为共享账户下的调用应用签发和吊销 API Key。</p>
   </header>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <div class="app-grid">

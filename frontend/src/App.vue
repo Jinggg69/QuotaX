@@ -4,7 +4,7 @@ import { api, ApiError, change, errorMessage } from './api'
 
 defineProps<{ sections: { path: string; title: string }[] }>()
 const operator = ref('')
-const username = ref('operator')
+const username = ref('Havertz')
 const password = ref('')
 const busy = ref(true)
 const error = ref('')

@@ -18,7 +18,7 @@ services:
     environment:
       QUOTAX_DB_URL: jdbc:mysql://mysql:3306/quotax?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED
       QUOTAX_DB_PASSWORD: ${QUOTAX_DB_PASSWORD:?Set QUOTAX_DB_PASSWORD in .env}
-      QUOTAX_OPERATOR_USERNAME: ${QUOTAX_OPERATOR_USERNAME:-operator}
+      QUOTAX_OPERATOR_USERNAME: ${QUOTAX_OPERATOR_USERNAME:-Havertz}
       QUOTAX_OPERATOR_PASSWORD: ${QUOTAX_OPERATOR_PASSWORD:?Set QUOTAX_OPERATOR_PASSWORD in .env}
     depends_on:
       mysql:

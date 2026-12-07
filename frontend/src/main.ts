@@ -2,16 +2,18 @@ import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
 import Apps from './Apps.vue'
+import Ledger from './Ledger.vue'
+import Quota from './Quota.vue'
 import Workspace from './Workspace.vue'
 import './style.css'
 
 export const sections = [
-  { path: '/', title: '余额与发放', endpoint: '/quota', detail: '查看共享账户的可用额度、冻结额度和发放记录。' },
-  { path: '/apps', title: '应用与 Key' },
-  { path: '/demo', title: '调用演示', detail: '成功、明确失败、超时恢复与超额回执。' },
-  { path: '/usage', title: '用量与流水', endpoint: '/usage', detail: '按应用和日期查询调用与额度变动。' },
-  { path: '/statements', title: '日账单', endpoint: '/statements', detail: '核对上海时间入账日的扣费明细。' },
-  { path: '/reconciliation', title: '对账待办', endpoint: '/recon-diffs', detail: '查看差异、关联凭证与复核结果。' },
+  { path: '/', title: '余额与发放', component: Quota },
+  { path: '/apps', title: '应用与 Key', component: Apps },
+  { path: '/demo', title: '调用演示', component: Workspace },
+  { path: '/usage', title: '用量与流水', component: Ledger },
+  { path: '/statements', title: '日账单', component: Workspace, endpoint: '/statements' },
+  { path: '/reconciliation', title: '对账待办', component: Workspace, endpoint: '/recon-diffs' },
 ]
 
 const router = createRouter({
@@ -20,10 +22,10 @@ const router = createRouter({
     // 将管理台各栏目映射为对应页面路由和组件参数。
     ...sections.map(section => ({
       path: section.path,
-      component: section.path === '/apps' ? Apps : Workspace,
-      props: section.path === '/apps' ? undefined : {
-        title: section.title, detail: section.detail, endpoint: section.endpoint,
-      },
+      component: section.component,
+      props: section.component === Workspace ? {
+        title: section.title, endpoint: section.endpoint,
+      } : undefined,
     })),
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

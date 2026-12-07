@@ -25,5 +25,5 @@ mybatis-plus:
     banner: false
 quotax:
   operator:
-    username: ${QUOTAX_OPERATOR_USERNAME:operator}
+    username: ${QUOTAX_OPERATOR_USERNAME:Havertz}
     password: ${QUOTAX_OPERATOR_PASSWORD}

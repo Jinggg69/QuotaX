@@ -142,7 +142,7 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 
 ### 使用 Docker Compose
 
-安装 Docker 和 Docker Compose。首次启动前，在仓库根目录将 `.env.example` 复制为 `.env`，填写 `QUOTAX_DB_PASSWORD` 和 `QUOTAX_OPERATOR_PASSWORD`。运营用户名默认为 `operator`，可通过 `QUOTAX_OPERATOR_USERNAME` 修改。
+安装 Docker 和 Docker Compose。首次启动前，在仓库根目录将 `.env.example` 复制为 `.env`，填写 `QUOTAX_DB_PASSWORD` 和 `QUOTAX_OPERATOR_PASSWORD`。运营用户名默认为 `Havertz`，可通过 `QUOTAX_OPERATOR_USERNAME` 修改。
 
 ```powershell
 Copy-Item .env.example .env

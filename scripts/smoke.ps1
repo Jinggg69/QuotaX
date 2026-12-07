@@ -21,7 +21,7 @@ $csrf = Invoke-RestMethod "$admin/session/csrf" -SessionVariable session
 $headers = @{}
 $headers[$csrf.headerName] = $csrf.token
 Invoke-RestMethod "$admin/session/login" -Method Post -WebSession $session -Headers $headers -Body @{
-    username = $(if ($env:QUOTAX_OPERATOR_USERNAME) { $env:QUOTAX_OPERATOR_USERNAME } else { 'operator' })
+    username = $(if ($env:QUOTAX_OPERATOR_USERNAME) { $env:QUOTAX_OPERATOR_USERNAME } else { 'Havertz' })
     password = $env:QUOTAX_OPERATOR_PASSWORD
 }
 $csrf = Invoke-RestMethod "$admin/session/csrf" -WebSession $session
