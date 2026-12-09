@@ -1,4 +1,4 @@
-param([string]$BaseUrl = 'http://localhost:8080')
+﻿param([string]$BaseUrl = 'http://localhost:8080')
 $ErrorActionPreference = 'Stop'
 if (-not $env:QUOTAX_OPERATOR_PASSWORD) { throw 'Set QUOTAX_OPERATOR_PASSWORD first.' }
 
@@ -78,9 +78,52 @@ $conflictBody = $grantInput | ConvertTo-Json -Compress
 Assert-Status 409 { Invoke-WebRequest "$admin/grants" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $conflictBody -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -WebSession $session -UseBasicParsing }
 $bearer = @{Authorization = "Bearer $($key.secret)"}
-Assert-Status 501 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -Headers $bearer -UseBasicParsing }
-$bearer['Idempotency-Key'] = 'smoke-01'
-Assert-Status 501 { Invoke-WebRequest "$BaseUrl/v1/calls/summary" -Method Post -Headers $bearer -ContentType 'application/json' -Body '{"text":"0123456789","maxOutputTokens":10}' -UseBasicParsing }
+Assert-Status 404 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -Headers $bearer -UseBasicParsing }
+$summaryKey = "smoke-summary-$([guid]::NewGuid())"
+$callHeaders = @{
+    Authorization = "Bearer $($key.secret)"
+    'Idempotency-Key' = $summaryKey
+}
+$summaryBody = '{"text":"0123456789","maxOutputTokens":10}'
+$firstCall = Invoke-RestMethod "$BaseUrl/v1/calls/summary" -Method Post -Headers $callHeaders -ContentType 'application/json' -Body $summaryBody
+$repeatCall = Invoke-RestMethod "$BaseUrl/v1/calls/summary" -Method Post -Headers $callHeaders -ContentType 'application/json' -Body $summaryBody
+if ($firstCall.status -ne 'SETTLED' -or $firstCall.reservedPoints -cne '30' -or $firstCall.chargedPoints -cne '18' -or
+    $firstCall.inputTokens -ne 8 -or $firstCall.outputTokens -ne 5 -or -not $firstCall.settlementLedgerId -or
+    -not $firstCall.result -or $repeatCall.requestId -ne $firstCall.requestId -or
+    $repeatCall.settlementLedgerId -ne $firstCall.settlementLedgerId) {
+    throw 'Summary call or idempotent retry did not return the expected settlement'
+}
+$queriedCall = Invoke-RestMethod "$BaseUrl/v1/calls/$($firstCall.requestId)" -Headers $bearer
+if ($queriedCall.requestId -ne $firstCall.requestId -or $queriedCall.status -ne 'SETTLED' -or
+    $queriedCall.chargedPoints -cne '18' -or $queriedCall.result -ne $firstCall.result) {
+    throw 'Call lookup did not match the settled summary call'
+}
+Assert-Status 409 { Invoke-WebRequest "$BaseUrl/v1/calls/summary" -Method Post -Headers $callHeaders -ContentType 'application/json' -Body '{"text":"0123456789","maxOutputTokens":9}' -UseBasicParsing }
+$afterSummaryBalance = Invoke-RestMethod "$admin/quota" -WebSession $session
+if ($afterSummaryBalance.available -cne [string]([long]$currentBalance.available - 18) -or
+    $afterSummaryBalance.held -cne $currentBalance.held -or
+    $afterSummaryBalance.version -cne [string]([long]$currentBalance.version + 2)) {
+    throw 'Summary settlement did not update quota balance accurately'
+}
+$callLedgers = Invoke-RestMethod "$admin/ledger?appId=$($app.id)" -WebSession $session
+$reserveEntries = @($callLedgers | Where-Object { $_.reference -ceq $firstCall.requestId -and $_.action -eq 'RESERVE' })
+$settleEntries = @($callLedgers | Where-Object { $_.reference -ceq $firstCall.requestId -and $_.action -eq 'SETTLE' })
+if ($reserveEntries.Count -ne 1 -or $settleEntries.Count -ne 1 -or
+    $settleEntries[0].id -ne $firstCall.settlementLedgerId -or $settleEntries[0].chargedPoints -cne '18') {
+    throw 'Summary call ledger entries did not match reserve and settle actions'
+}
+$classifyHeaders = @{
+    Authorization = "Bearer $($key.secret)"
+    'Idempotency-Key' = "smoke-classify-$([guid]::NewGuid())"
+}
+$classifyCall = Invoke-RestMethod "$BaseUrl/v1/calls/classify" -Method Post -Headers $classifyHeaders -ContentType 'application/json' -Body '{"text":"客户工单分类验证"}'
+if ($classifyCall.status -ne 'SETTLED' -or $classifyCall.reservedPoints -cne '5' -or $classifyCall.chargedPoints -cne '5') {
+    throw 'Classify per-call route did not settle for 5 points'
+}
+$otherApp = Invoke-RestMethod "$admin/apps" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body (@{name = "smoke-other-$([guid]::NewGuid())"} | ConvertTo-Json)
+$otherKey = Invoke-RestMethod "$admin/apps/$($otherApp.id)/keys" -Method Post -WebSession $session -Headers $headers
+Assert-Status 404 { Invoke-WebRequest "$BaseUrl/v1/calls/$($firstCall.requestId)" -Headers @{Authorization = "Bearer $($otherKey.secret)"} -UseBasicParsing }
+Assert-Status 404 { Invoke-WebRequest "$BaseUrl/v1/calls/unknown-route" -Method Post -Headers @{Authorization = "Bearer $($key.secret)"; 'Idempotency-Key' = "smoke-unknown-$([guid]::NewGuid())"} -ContentType 'application/json' -Body '{"text":"hello"}' -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/apps" -Headers $bearer -UseBasicParsing }
 Assert-Status 404 { Invoke-WebRequest "$admin/apps/$([guid]::NewGuid())/keys/$($key.id)" -Method Delete -WebSession $session -Headers $headers -UseBasicParsing }
 Assert-Status 204 { Invoke-WebRequest "$admin/apps/$($app.id)/keys/$($key.id)" -Method Delete -WebSession $session -Headers $headers -UseBasicParsing }

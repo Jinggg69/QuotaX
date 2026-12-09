@@ -1,6 +1,7 @@
 package com.quotax.server.gateway;
 
 import com.quotax.common.ApiPaths;
+import com.quotax.common.GatewayConstants;
 import com.quotax.common.SecurityConstants;
 import com.quotax.pojo.dto.CallingApplicationDTO;
 import com.quotax.pojo.dto.ParametersDTO;
@@ -29,7 +30,8 @@ class CallController {
     @PostMapping("/{routeCode}")
     ResponseEntity<CallVO> call(@AuthenticationPrincipal CallingApplicationDTO app,
             @PathVariable String routeCode,
-            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String key,
+            @RequestHeader(GatewayConstants.IDEMPOTENCY_KEY_HEADER)
+            @NotBlank @Size(max = GatewayConstants.IDEMPOTENCY_KEY_MAX_LENGTH) String key,
             @RequestBody ParametersDTO parameters) {
         var call = service.submit(app, routeCode, key, parameters);
         if (call.status() == CallVO.Status.RELEASED) {

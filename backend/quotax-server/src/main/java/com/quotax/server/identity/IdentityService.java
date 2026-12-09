@@ -20,7 +20,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
-class IdentityService {
+public class IdentityService {
     private final SecureRandom random = new SecureRandom();
     private final IdentityMapper mapper;
 
@@ -78,7 +78,7 @@ class IdentityService {
     }
 
     // 确认指定应用存在，缺失时返回应用不存在错误。
-    private void requireApp(String appId) {
+    public void requireApp(String appId) {
         if (mapper.app(appId) == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.APP_NOT_FOUND, "未找到该应用");
         }

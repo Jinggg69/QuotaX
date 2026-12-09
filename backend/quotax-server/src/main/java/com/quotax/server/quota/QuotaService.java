@@ -9,6 +9,7 @@ import java.util.UUID;
 import com.quotax.common.ApiErrorCodes;
 import com.quotax.common.QuotaConstants;
 import com.quotax.pojo.dto.GrantDTO;
+import com.quotax.pojo.dto.QuotaMutationDTO;
 import com.quotax.pojo.entity.QuotaAccountEntity;
 import com.quotax.pojo.entity.QuotaLedgerEntity;
 import com.quotax.pojo.vo.BalanceVO;
@@ -72,6 +73,95 @@ public class QuotaService {
         return mapper.findEntries(QuotaConstants.SHARED_ACCOUNT_ID, appId, date).stream()
                 .map(QuotaService::toLedgerEntry)
                 .toList();
+    }
+
+    // 在当前事务中锁定共享额度账户并返回最新余额状态。
+    public QuotaAccountEntity lockSharedAccount() {
+        return requireAccount(mapper.findByIdForUpdate(QuotaConstants.SHARED_ACCOUNT_ID));
+    }
+
+    // 在已锁定共享账户的事务内预占冻结指定点数，并写入 RESERVE 流水。
+    public QuotaMutationDTO reserve(QuotaAccountEntity account, String appId, String requestId, long reservedPoints) {
+        if (reservedPoints < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "预占点数不能为负数");
+        }
+        if (account.available() < reservedPoints) {
+            throw new ApiException(HttpStatus.PAYMENT_REQUIRED, ApiErrorCodes.INSUFFICIENT_QUOTA, "共享账户可用额度不足");
+        }
+        long afterAvailable;
+        long afterHeld;
+        long afterVersion;
+        try {
+            afterAvailable = Math.subtractExact(account.available(), reservedPoints);
+            afterHeld = Math.addExact(account.held(), reservedPoints);
+            Math.addExact(afterAvailable, afterHeld);
+            afterVersion = Math.incrementExact(account.version());
+        } catch (ArithmeticException e) {
+            throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.QUOTA_LIMIT_EXCEEDED, "预占后额度或版本超出上限");
+        }
+        return recordCallMutation(account, appId, requestId, QuotaConstants.RESERVE_ACTION, null,
+                afterAvailable, afterHeld, afterVersion, 0L);
+    }
+
+    // 在已锁定共享账户的事务内扣除实扣点数并返还预占差额，写入 SETTLE 流水。
+    public QuotaMutationDTO settle(QuotaAccountEntity account, String appId, String requestId,
+                                   long reservedPoints, long chargedPoints) {
+        if (reservedPoints < 0 || chargedPoints < 0 || chargedPoints > reservedPoints || account.held() < reservedPoints) {
+            throw new IllegalStateException("无效的结算金额或冻结余额状态");
+        }
+        long afterAvailable;
+        long afterHeld;
+        long afterVersion;
+        try {
+            long refund = Math.subtractExact(reservedPoints, chargedPoints);
+            afterAvailable = Math.addExact(account.available(), refund);
+            afterHeld = Math.subtractExact(account.held(), reservedPoints);
+            Math.addExact(afterAvailable, afterHeld);
+            afterVersion = Math.incrementExact(account.version());
+        } catch (ArithmeticException e) {
+            throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.QUOTA_LIMIT_EXCEEDED, "结算后额度或版本超出上限");
+        }
+        return recordCallMutation(account, appId, requestId, QuotaConstants.SETTLE_ACTION, null,
+                afterAvailable, afterHeld, afterVersion, chargedPoints);
+    }
+
+    // 在已锁定共享账户的事务内全额释放预占点数，写入 RELEASE 流水。
+    public QuotaMutationDTO release(QuotaAccountEntity account, String appId, String requestId,
+                                    long reservedPoints, String reason) {
+        if (reservedPoints < 0 || account.held() < reservedPoints) {
+            throw new IllegalStateException("无效的释放金额或冻结余额状态");
+        }
+        long afterAvailable;
+        long afterHeld;
+        long afterVersion;
+        try {
+            afterAvailable = Math.addExact(account.available(), reservedPoints);
+            afterHeld = Math.subtractExact(account.held(), reservedPoints);
+            Math.addExact(afterAvailable, afterHeld);
+            afterVersion = Math.incrementExact(account.version());
+        } catch (ArithmeticException e) {
+            throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.QUOTA_LIMIT_EXCEEDED, "释放后额度或版本超出上限");
+        }
+        return recordCallMutation(account, appId, requestId, QuotaConstants.RELEASE_ACTION, reason,
+                afterAvailable, afterHeld, afterVersion, 0L);
+    }
+
+    // 更新共享账户可用与冻结额度并落库调用类流水记录。
+    private QuotaMutationDTO recordCallMutation(QuotaAccountEntity account, String appId, String requestId,
+                                                String action, String reason,
+                                                long afterAvailable, long afterHeld, long afterVersion,
+                                                long chargedPoints) {
+        Instant bookedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        String ledgerId = UUID.randomUUID().toString();
+        QuotaLedgerEntity entry = new QuotaLedgerEntity(
+                ledgerId, account.id(), appId, requestId, action,
+                null, reason, null,
+                account.available(), account.held(), account.version(),
+                afterAvailable, afterHeld, afterVersion,
+                chargedPoints, bookedAt, LocalDate.ofInstant(bookedAt, QuotaConstants.BOOKING_ZONE));
+        mapper.updateBalance(account.id(), afterAvailable, afterHeld, afterVersion);
+        mapper.insertEntry(entry);
+        return new QuotaMutationDTO(ledgerId, bookedAt);
     }
 
     // 确认数据库已初始化共享额度账户。

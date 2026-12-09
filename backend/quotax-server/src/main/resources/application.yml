@@ -27,3 +27,9 @@ quotax:
   operator:
     username: ${QUOTAX_OPERATOR_USERNAME:Havertz}
     password: ${QUOTAX_OPERATOR_PASSWORD}
+  demo:
+    enabled: ${QUOTAX_DEMO_ENABLED:false}
+  recovery:
+    enabled: ${QUOTAX_RECOVERY_ENABLED:true}
+    interval-seconds: ${QUOTAX_RECOVERY_INTERVAL_SECONDS:30}
+    fixed-delay-ms: ${QUOTAX_RECOVERY_FIXED_DELAY_MS:30000}

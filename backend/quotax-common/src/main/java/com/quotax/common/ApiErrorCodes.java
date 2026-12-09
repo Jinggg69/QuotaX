@@ -6,6 +6,11 @@ public final class ApiErrorCodes {
     public static final String QUOTA_ACCOUNT_NOT_FOUND = "QUOTA_ACCOUNT_NOT_FOUND";
     public static final String GRANT_CONFLICT = "GRANT_CONFLICT";
     public static final String QUOTA_LIMIT_EXCEEDED = "QUOTA_LIMIT_EXCEEDED";
+    public static final String INSUFFICIENT_QUOTA = "INSUFFICIENT_QUOTA";
+    public static final String ROUTE_NOT_FOUND = "ROUTE_NOT_FOUND";
+    public static final String CALL_NOT_FOUND = "CALL_NOT_FOUND";
+    public static final String IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT";
+    public static final String DEMO_MODE_DISABLED = "DEMO_MODE_DISABLED";
     public static final String INVALID_REQUEST = "INVALID_REQUEST";
     public static final String NOT_IMPLEMENTED = "NOT_IMPLEMENTED";
     public static final String UNAUTHENTICATED = "UNAUTHENTICATED";

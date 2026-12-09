@@ -42,6 +42,11 @@ public interface QuotaMapper {
     @Update("UPDATE quota_account SET available = #{available}, version = #{version} WHERE id = #{id}")
     void updateAvailable(@Param("id") int id, @Param("available") long available, @Param("version") long version);
 
+    // 同时更新账户可用额度、冻结额度及版本。
+    @Update("UPDATE quota_account SET available = #{available}, held = #{held}, version = #{version} WHERE id = #{id}")
+    void updateBalance(@Param("id") int id, @Param("available") long available,
+                       @Param("held") long held, @Param("version") long version);
+
     // 写入包含操作信息和余额快照的额度流水。
     @Insert("""
             INSERT INTO quota_ledger (
@@ -49,8 +54,9 @@ public interface QuotaMapper {
                 before_available, before_held, before_version, after_available, after_held, after_version,
                 charged_points, booked_at, book_day
             ) VALUES (
-                #{id}, #{accountId}, #{appId,jdbcType=CHAR}, #{reference}, #{action}, #{operatorName}, #{reason},
-                #{grantPoints}, #{beforeAvailable}, #{beforeHeld}, #{beforeVersion}, #{afterAvailable}, #{afterHeld},
+                #{id}, #{accountId}, #{appId,jdbcType=CHAR}, #{reference}, #{action},
+                #{operatorName,jdbcType=VARCHAR}, #{reason,jdbcType=VARCHAR}, #{grantPoints,jdbcType=BIGINT},
+                #{beforeAvailable}, #{beforeHeld}, #{beforeVersion}, #{afterAvailable}, #{afterHeld},
                 #{afterVersion}, #{chargedPoints}, #{bookedAt}, #{bookDay}
             )
             """)

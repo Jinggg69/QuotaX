@@ -1,22 +1,402 @@
 package com.quotax.server.gateway;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+import com.quotax.common.ApiErrorCodes;
+import com.quotax.common.GatewayConstants;
 import com.quotax.pojo.dto.CallingApplicationDTO;
+import com.quotax.pojo.dto.DemoCallDTO;
 import com.quotax.pojo.dto.ParametersDTO;
+import com.quotax.pojo.dto.ProviderResultDTO;
+import com.quotax.pojo.dto.QuotaMutationDTO;
+import com.quotax.pojo.dto.ReceiptDTO;
+import com.quotax.pojo.dto.ReservationResultDTO;
+import com.quotax.pojo.dto.SnapshotDTO;
+import com.quotax.pojo.dto.ValidatedCallDTO;
+import com.quotax.pojo.entity.GatewayCallEntity;
+import com.quotax.pojo.entity.ProviderReceiptEntity;
+import com.quotax.pojo.entity.QuotaAccountEntity;
 import com.quotax.pojo.vo.CallVO;
+import com.quotax.server.pricing.PricingPolicy;
+import com.quotax.server.provider.ProviderGateway;
+import com.quotax.server.provider.ProviderTimeoutException;
+import com.quotax.server.quota.QuotaService;
 import com.quotax.server.web.ApiException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class CallService {
-    // 校验调用请求，预占额度并在事务提交后调用上游。
-    public CallVO submit(CallingApplicationDTO app, String route, String requestKey, ParametersDTO parameters) {
-        // TODO: Validate route and parameters, reserve points, and invoke the provider after commit.
-        throw ApiException.pending();
+    private static final Logger log = LoggerFactory.getLogger(CallService.class);
+
+    private final CallMapper mapper;
+    private final PricingPolicy pricingPolicy;
+    private final QuotaService quotaService;
+    private final ProviderGateway providerGateway;
+    private final TransactionTemplate transactionTemplate;
+    private final long recoveryIntervalSeconds;
+
+    // 注入调用持久化、计价、额度、上游适配器、事务模板与恢复核验间隔。
+    public CallService(CallMapper mapper, PricingPolicy pricingPolicy, QuotaService quotaService,
+                       ProviderGateway providerGateway, TransactionTemplate transactionTemplate,
+                       @Value("${quotax.recovery.interval-seconds:" + GatewayConstants.RECOVERY_INTERVAL_SECONDS + "}")
+                       long recoveryIntervalSeconds) {
+        this.mapper = mapper;
+        this.pricingPolicy = pricingPolicy;
+        this.quotaService = quotaService;
+        this.providerGateway = providerGateway;
+        this.transactionTemplate = transactionTemplate;
+        this.recoveryIntervalSeconds = recoveryIntervalSeconds;
     }
 
-    // 按请求编号查询当前应用可访问的调用记录。
+    // 校验调用请求，预占额度并在事务提交后调用上游。
+    public CallVO submit(CallingApplicationDTO app, String route, String requestKey, ParametersDTO parameters) {
+        return submit(app, route, requestKey, parameters, null);
+    }
+
+    // 以可选演示场景执行完整的校验、幂等、预占、事务外派发与终态结算流程。
+    public CallVO submit(CallingApplicationDTO app, String route, String requestKey,
+                         ParametersDTO parameters, DemoCallDTO.Scenario scenario) {
+        String idempotencyKey = validateIdempotencyKey(requestKey);
+        if (scenario == DemoCallDTO.Scenario.OVER_CAP && !GatewayConstants.ROUTE_SUMMARY.equals(route)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST,
+                    "当前路由不支持费用超预占演示场景");
+        }
+        ValidatedCallDTO validated = pricingPolicy.validateAndNormalize(route, parameters);
+
+        GatewayCallEntity fastExisting = mapper.findByIdempotencyKey(app.id(), idempotencyKey);
+        if (fastExisting != null) {
+            return verifyExisting(fastExisting, validated.fingerprint());
+        }
+
+        ReservationResultDTO reservation = reserveInTransaction(app.id(), idempotencyKey, validated);
+        if (!reservation.created()) {
+            return toVO(reservation.call());
+        }
+
+        GatewayCallEntity call = reservation.call();
+        int claimed = mapper.markInFlight(call.requestId(), CallVO.Status.RESERVED.name(),
+                CallVO.Status.IN_FLIGHT.name(), nowMicros());
+        if (claimed == 0) {
+            return toVO(mapper.findByRequestId(call.requestId()));
+        }
+
+        ProviderResultDTO providerResult;
+        try {
+            ParametersDTO normalized = new ParametersDTO(validated.normalizedText(), validated.maxOutputTokens());
+            providerResult = providerGateway.invokeWithResult(
+                    call.providerRequestId(), call.routeCode(), normalized, scenario);
+        } catch (ProviderTimeoutException e) {
+            log.warn("Upstream call timed out requestId={} providerRequestId={} appId={} route={}",
+                    call.requestId(), call.providerRequestId(), call.appId(), call.routeCode());
+            return markPendingReview(call.requestId(), e.getMessage(), true);
+        } catch (RuntimeException e) {
+            log.warn("Upstream call threw unexpected error requestId={} providerRequestId={} appId={} route={} error={}",
+                    call.requestId(), call.providerRequestId(), call.appId(), call.routeCode(),
+                    e.getClass().getSimpleName());
+            return markPendingReview(call.requestId(), "上游调用结果不明，待后台核验", true);
+        }
+
+        return applyReceipt(call.requestId(), providerResult);
+    }
+
+    // 按请求编号查询当前应用可访问的调用记录，不存在或跨应用返回 404。
     public CallVO find(CallingApplicationDTO app, String requestId) {
-        // TODO: Scope lookup by app.id() and return 404 for inaccessible requests.
-        throw ApiException.pending();
+        GatewayCallEntity call = mapper.findByAppAndRequestId(app.id(), requestId);
+        if (call == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.CALL_NOT_FOUND, "未找到该调用记录");
+        }
+        return toVO(call);
+    }
+
+    // 在统一加锁顺序的终态事务中处理上游回执，供同步调用与恢复任务共用。
+    public CallVO applyReceipt(String requestId, ProviderResultDTO providerResult) {
+        return Objects.requireNonNull(transactionTemplate.execute(status -> {
+            QuotaAccountEntity account = quotaService.lockSharedAccount();
+            GatewayCallEntity call = mapper.findByRequestIdForUpdate(requestId);
+            if (call == null) {
+                throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.CALL_NOT_FOUND, "未找到该调用记录");
+            }
+            CallVO.Status currentStatus = CallVO.Status.valueOf(call.status());
+            if (isTerminal(currentStatus)) {
+                checkTerminalConflict(call, providerResult);
+                return toVO(call);
+            }
+
+            Instant now = nowMicros();
+            if (providerResult == null || providerResult.receipt() == null) {
+                mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), call.inputTokens(),
+                        call.outputTokens(), call.resultText(), "未收到有效上游回执，待后台核验",
+                        now, now.plusSeconds(recoveryIntervalSeconds));
+                return toVO(mapper.findByRequestId(call.requestId()));
+            }
+
+            ReceiptDTO receipt = providerResult.receipt();
+            if (!call.providerRequestId().equals(receipt.providerRequestId())) {
+                log.warn("Receipt providerRequestId mismatch requestId={} expected={} actual={}",
+                        call.requestId(), call.providerRequestId(), receipt.providerRequestId());
+                mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), call.inputTokens(),
+                        call.outputTokens(), call.resultText(), "上游回执编号不匹配，待人工核验", now, null);
+                return toVO(mapper.findByRequestId(call.requestId()));
+            }
+
+            if (receipt.outcome() == ReceiptDTO.Outcome.PROCESSING) {
+                mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), call.inputTokens(),
+                        call.outputTokens(), call.resultText(), "上游仍在处理中，待后台继续核验",
+                        now, now.plusSeconds(recoveryIntervalSeconds));
+                return toVO(mapper.findByRequestId(call.requestId()));
+            }
+
+            persistReceiptIfAbsent(call.requestId(), providerResult, now);
+
+            if (receipt.outcome() == ReceiptDTO.Outcome.FREE_FAILURE) {
+                String reason = hasText(providerResult.reason())
+                        ? providerResult.reason()
+                        : "上游确认调用失败且无需扣费";
+                QuotaMutationDTO mutation = quotaService.release(
+                        account, call.appId(), call.requestId(), call.reservedPoints(), reason);
+                mapper.updateReleased(call.requestId(), mutation.ledgerId(), reason,
+                        mutation.bookedAt(), mutation.bookedAt());
+                log.info("Call released requestId={} appId={} route={} reserved={}",
+                        call.requestId(), call.appId(), call.routeCode(), call.reservedPoints());
+                return toVO(mapper.findByRequestId(call.requestId()));
+            }
+
+            SnapshotDTO snapshot = snapshotOf(call);
+            long calculated;
+            try {
+                calculated = pricingPolicy.calculateCharge(snapshot, receipt);
+            } catch (IllegalArgumentException | ArithmeticException e) {
+                log.warn("Invalid receipt metering requestId={} appId={} route={} error={}",
+                        call.requestId(), call.appId(), call.routeCode(), e.getMessage());
+                mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), receipt.inputTokens(),
+                        receipt.outputTokens(), providerResult.result(), "上游回执计量字段异常，待人工核验",
+                        now, null);
+                return toVO(mapper.findByRequestId(call.requestId()));
+            }
+
+            if (calculated > call.reservedPoints()) {
+                String overCapReason = "实算费用(" + calculated + ")超出预占额度("
+                        + call.reservedPoints() + ")，待人工复核";
+                mapper.updatePendingReview(call.requestId(), calculated, receipt.inputTokens(),
+                        receipt.outputTokens(), providerResult.result(), overCapReason, now, null);
+                log.warn("Call charge exceeded reservation requestId={} appId={} reserved={} calculated={}",
+                        call.requestId(), call.appId(), call.reservedPoints(), calculated);
+                return toVO(mapper.findByRequestId(call.requestId()));
+            }
+
+            QuotaMutationDTO mutation = quotaService.settle(
+                    account, call.appId(), call.requestId(), call.reservedPoints(), calculated);
+            mapper.updateSettled(call.requestId(), calculated, calculated,
+                    receipt.inputTokens(), receipt.outputTokens(), mutation.ledgerId(),
+                    providerResult.result(), mutation.bookedAt(), mutation.bookedAt());
+            log.info("Call settled requestId={} appId={} route={} reserved={} charged={}",
+                    call.requestId(), call.appId(), call.routeCode(), call.reservedPoints(), calculated);
+            return toVO(mapper.findByRequestId(call.requestId()));
+        }));
+    }
+
+    // 查询到期待恢复的调用记录列表，供恢复服务扫描使用。
+    public List<GatewayCallEntity> findDueForRecovery(Instant now, int limit) {
+        Instant staleBefore = now.minusSeconds(GatewayConstants.DISPATCH_STALE_SECONDS);
+        return mapper.findDueForRecovery(now, staleBefore, limit);
+    }
+
+    // 处理恢复任务对单笔调用的回执查询结果，有回执则推进终态，无回执则顺延或标记超期。
+    public CallVO handleRecoveryLookup(String requestId, Optional<ProviderResultDTO> result) {
+        if (result.isPresent()) {
+            return applyReceipt(requestId, result.get());
+        }
+        return Objects.requireNonNull(transactionTemplate.execute(status -> {
+            quotaService.lockSharedAccount();
+            GatewayCallEntity call = mapper.findByRequestIdForUpdate(requestId);
+            if (call == null) {
+                throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.CALL_NOT_FOUND, "未找到该调用记录");
+            }
+            if (isTerminal(CallVO.Status.valueOf(call.status()))) {
+                return toVO(call);
+            }
+            Instant now = nowMicros();
+            Instant overdueAt = call.createdAt().plus(GatewayConstants.OVERDUE_REVIEW_HOURS, ChronoUnit.HOURS);
+            if (!now.isBefore(overdueAt)) {
+                mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), call.inputTokens(),
+                        call.outputTokens(), call.resultText(), "核验超过 24 小时仍未获得终态回执，待运营跟进",
+                        now, null);
+            } else {
+                mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), call.inputTokens(),
+                        call.outputTokens(), call.resultText(), "上游回执暂不可用，继续冻结等待重试核验",
+                        now, now.plusSeconds(recoveryIntervalSeconds));
+            }
+            return toVO(mapper.findByRequestId(call.requestId()));
+        }));
+    }
+
+    // 在短事务内锁共享账户、二次校验幂等、预占额度并持久化调用与价格快照。
+    private ReservationResultDTO reserveInTransaction(String appId, String idempotencyKey, ValidatedCallDTO validated) {
+        try {
+            return Objects.requireNonNull(transactionTemplate.execute(status -> {
+                SnapshotDTO snapshot = pricingPolicy.current(validated.routeCode());
+                long reservedPoints = pricingPolicy.reserve(
+                        snapshot, validated.inputUpperBound(), validated.outputLimit());
+
+                QuotaAccountEntity account = quotaService.lockSharedAccount();
+                GatewayCallEntity existing = mapper.findByIdempotencyKeyForUpdate(appId, idempotencyKey);
+                if (existing != null) {
+                    verifyFingerprint(existing, validated.fingerprint());
+                    return new ReservationResultDTO(existing, false);
+                }
+
+                String requestId = UUID.randomUUID().toString();
+                String providerRequestId = UUID.randomUUID().toString();
+                QuotaMutationDTO mutation = quotaService.reserve(account, appId, requestId, reservedPoints);
+
+                GatewayCallEntity call = new GatewayCallEntity(
+                        requestId, appId, idempotencyKey, validated.routeCode(), validated.fingerprint(),
+                        snapshot.version(), snapshot.mode().name(), snapshot.fixedPoints(),
+                        snapshot.pointsPerInputToken(), snapshot.pointsPerOutputToken(),
+                        reservedPoints, null, null, null, null,
+                        providerRequestId, CallVO.Status.RESERVED.name(),
+                        mutation.ledgerId(), null, null, null,
+                        mutation.bookedAt(), mutation.bookedAt(), null, null);
+                mapper.insertCall(call);
+                log.info("Call reserved requestId={} providerRequestId={} appId={} route={} reserved={}",
+                        requestId, providerRequestId, appId, validated.routeCode(), reservedPoints);
+                return new ReservationResultDTO(call, true);
+            }));
+        } catch (DuplicateKeyException e) {
+            GatewayCallEntity existing = mapper.findByIdempotencyKey(appId, idempotencyKey);
+            if (existing != null) {
+                verifyFingerprint(existing, validated.fingerprint());
+                return new ReservationResultDTO(existing, false);
+            }
+            throw e;
+        }
+    }
+
+    // 在短事务内将未决调用转为待核验状态并保留冻结额度。
+    private CallVO markPendingReview(String requestId, String reason, boolean scheduleRetry) {
+        return Objects.requireNonNull(transactionTemplate.execute(status -> {
+            quotaService.lockSharedAccount();
+            GatewayCallEntity call = mapper.findByRequestIdForUpdate(requestId);
+            if (call == null) {
+                throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.CALL_NOT_FOUND, "未找到该调用记录");
+            }
+            if (isTerminal(CallVO.Status.valueOf(call.status()))) {
+                return toVO(call);
+            }
+            Instant now = nowMicros();
+            Instant nextCheckAt = scheduleRetry ? now.plusSeconds(recoveryIntervalSeconds) : null;
+            mapper.updatePendingReview(call.requestId(), call.calculatedPoints(), call.inputTokens(),
+                    call.outputTokens(), call.resultText(), reason, now, nextCheckAt);
+            return toVO(mapper.findByRequestId(call.requestId()));
+        }));
+    }
+
+    // 持久化尚未落库的终态上游回执，供恢复重算与后续对账追溯。
+    private void persistReceiptIfAbsent(String requestId, ProviderResultDTO providerResult, Instant receivedAt) {
+        ReceiptDTO receipt = providerResult.receipt();
+        if (mapper.findReceiptByProviderRequestId(receipt.providerRequestId()) != null) {
+            return;
+        }
+        ProviderReceiptEntity entity = new ProviderReceiptEntity(
+                UUID.randomUUID().toString(),
+                receipt.providerRequestId(),
+                requestId,
+                receipt.outcome().name(),
+                receipt.inputTokens(),
+                receipt.outputTokens(),
+                providerResult.result(),
+                providerResult.reason(),
+                receivedAt);
+        mapper.insertReceipt(entity);
+    }
+
+    // 当调用已处于终态时检查后到回执是否冲突，冲突时记录告警并保留原账务结果。
+    private void checkTerminalConflict(GatewayCallEntity call, ProviderResultDTO providerResult) {
+        if (providerResult == null || providerResult.receipt() == null) {
+            return;
+        }
+        ReceiptDTO incoming = providerResult.receipt();
+        ProviderReceiptEntity saved = mapper.findReceiptByProviderRequestId(call.providerRequestId());
+        if (saved != null && (!saved.outcome().equals(incoming.outcome().name())
+                || !Objects.equals(saved.inputTokens(), incoming.inputTokens())
+                || !Objects.equals(saved.outputTokens(), incoming.outputTokens()))) {
+            log.warn("Conflicting receipt received for terminal call requestId={} status={} savedOutcome={} incomingOutcome={}",
+                    call.requestId(), call.status(), saved.outcome(), incoming.outcome());
+        }
+    }
+
+    // 校验幂等键非空且不超过最大长度。
+    private static String validateIdempotencyKey(String requestKey) {
+        if (requestKey == null || requestKey.isBlank()
+                || requestKey.length() > GatewayConstants.IDEMPOTENCY_KEY_MAX_LENGTH) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST,
+                    "幂等键不能为空且长度不能超过 " + GatewayConstants.IDEMPOTENCY_KEY_MAX_LENGTH + " 字符");
+        }
+        return requestKey;
+    }
+
+    // 校对既有记录指纹并在一致时转换为接口响应。
+    private static CallVO verifyExisting(GatewayCallEntity existing, String fingerprint) {
+        verifyFingerprint(existing, fingerprint);
+        return toVO(existing);
+    }
+
+    // 核对同幂等键请求的指纹是否一致，不一致时返回 409 冲突。
+    private static void verifyFingerprint(GatewayCallEntity existing, String fingerprint) {
+        if (!existing.requestFingerprint().equals(fingerprint)) {
+            throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.IDEMPOTENCY_CONFLICT,
+                    "同一幂等键已用于不同的路由或请求参数");
+        }
+    }
+
+    // 判断调用状态是否已经到达不可逆终态。
+    private static boolean isTerminal(CallVO.Status status) {
+        return status == CallVO.Status.SETTLED || status == CallVO.Status.RELEASED;
+    }
+
+    // 从调用记录还原预占时保存的历史计价快照。
+    private static SnapshotDTO snapshotOf(GatewayCallEntity call) {
+        return new SnapshotDTO(
+                call.pricingVersion(),
+                SnapshotDTO.Mode.valueOf(call.pricingMode()),
+                call.fixedPoints(),
+                call.pointsPerInputToken(),
+                call.pointsPerOutputToken());
+    }
+
+    // 将调用数据库记录转换为面向外部的 CallVO 响应。
+    private static CallVO toVO(GatewayCallEntity call) {
+        return new CallVO(
+                call.requestId(),
+                call.idempotencyKey(),
+                CallVO.Status.valueOf(call.status()),
+                Long.toString(call.reservedPoints()),
+                call.chargedPoints() == null ? null : Long.toString(call.chargedPoints()),
+                call.inputTokens(),
+                call.outputTokens(),
+                call.settlementLedgerId(),
+                call.resultText(),
+                call.reason());
+    }
+
+    // 获取截断到微秒精度的当前时间，与 MySQL TIMESTAMP(6) 对齐。
+    private static Instant nowMicros() {
+        return Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    // 判断字符串是否包含非空白内容。
+    private static boolean hasText(String text) {
+        return text != null && !text.isBlank();
     }
 }
