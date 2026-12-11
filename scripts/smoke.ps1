@@ -20,6 +20,7 @@ Assert-Status 401 { Invoke-WebRequest "$admin/quota" -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/usage" -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/statements" -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/statements/preview" -UseBasicParsing }
+Assert-Status 401 { Invoke-WebRequest "$admin/recon-diffs" -UseBasicParsing }
 $csrf = Invoke-RestMethod "$admin/session/csrf" -SessionVariable session
 $headers = @{}
 $headers[$csrf.headerName] = $csrf.token
@@ -166,6 +167,47 @@ if ($yesterday -notin $statements.bookDay) {
     throw 'Generated daily statement did not appear in statement list'
 }
 Assert-Status 200 { Invoke-WebRequest "$admin/statements/$yesterday/lines" -WebSession $session -UseBasicParsing }
+Assert-Status 403 { Invoke-WebRequest "$admin/recon-diffs/scan" -Method Post -WebSession $session -UseBasicParsing }
+Assert-Status 400 { Invoke-WebRequest "$admin/recon-diffs?status=INVALID" -WebSession $session -UseBasicParsing }
+Assert-Status 404 { Invoke-WebRequest "$admin/recon-diffs/$([guid]::NewGuid())/actions" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body '{"type":"RECHECK","operationId":"missing-diff-op","reason":"smoke"}' -UseBasicParsing }
+[void](Invoke-RestMethod "$admin/recon-diffs/scan?date=$yesterday" -Method Post -WebSession $session -Headers $headers)
+$statementsAfterScan = @(Invoke-RestMethod "$admin/statements" -WebSession $session)
+$yesterdayStatement = @($statementsAfterScan | Where-Object { $_.bookDay -eq $yesterday })
+if ($yesterdayStatement.Count -ne 1 -or $yesterdayStatement[0].status -ne 'PUBLISHED') {
+    throw 'Clean draft statement was not published after reconciliation scan'
+}
+if ($env:QUOTAX_DEMO_ENABLED -eq 'true') {
+    $overCapKey = "smoke-overcap-$([guid]::NewGuid())"
+    $overCapBody = @{
+        appId = $app.id
+        requestKey = $overCapKey
+        routeCode = 'summary'
+        scenario = 'OVER_CAP'
+        parameters = @{ text = '0123456789'; maxOutputTokens = 10 }
+    } | ConvertTo-Json -Depth 4 -Compress
+    $overCapCall = Invoke-RestMethod "$admin/demo/calls" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $overCapBody
+    if ($overCapCall.status -ne 'PENDING_REVIEW' -or $overCapCall.reservedPoints -cne '30') {
+        throw 'OVER_CAP demo call did not enter PENDING_REVIEW with 30 reserved points'
+    }
+    $scanDiffs = @(Invoke-RestMethod "$admin/recon-diffs/scan" -Method Post -WebSession $session -Headers $headers)
+    $capDiffs = @($scanDiffs | Where-Object { $_.rule -eq 'OVER_CAP_CHARGE' -and $_.status -eq 'OPEN' -and ($overCapCall.requestId -in $_.evidenceIds) })
+    if ($capDiffs.Count -ne 1 -or $capDiffs[0].expected -cne '35' -or $capDiffs[0].actual -cne '30') {
+        throw 'Reconciliation scan did not create expected OVER_CAP_CHARGE difference'
+    }
+    $capOpId = "smoke-cap-approve-$([guid]::NewGuid())"
+    $approveBody = @{ type = 'APPROVE_CAP'; operationId = $capOpId; reason = 'Smoke AC-12 cap approval' } | ConvertTo-Json -Compress
+    $approved = Invoke-RestMethod "$admin/recon-diffs/$($capDiffs[0].id)/actions" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $approveBody
+    $approvedRepeat = Invoke-RestMethod "$admin/recon-diffs/$($capDiffs[0].id)/actions" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $approveBody
+    if ($approved.status -ne 'RESOLVED' -or $approvedRepeat.status -ne 'RESOLVED') {
+        throw 'APPROVE_CAP action or idempotent retry did not resolve OVER_CAP_CHARGE'
+    }
+    $conflictApprove = @{ type = 'APPROVE_CAP'; operationId = $capOpId; reason = 'Different reason' } | ConvertTo-Json -Compress
+    Assert-Status 409 { Invoke-WebRequest "$admin/recon-diffs/$($capDiffs[0].id)/actions" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $conflictApprove -UseBasicParsing }
+    $settledCapCall = Invoke-RestMethod "$BaseUrl/v1/calls/$($overCapCall.requestId)" -Headers $bearer
+    if ($settledCapCall.status -ne 'SETTLED' -or $settledCapCall.chargedPoints -cne '30') {
+        throw 'Approved OVER_CAP call did not settle at 30 points'
+    }
+}
 $otherApp = Invoke-RestMethod "$admin/apps" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body (@{name = "smoke-other-$([guid]::NewGuid())"} | ConvertTo-Json)
 $otherKey = Invoke-RestMethod "$admin/apps/$($otherApp.id)/keys" -Method Post -WebSession $session -Headers $headers
 Assert-Status 404 { Invoke-WebRequest "$BaseUrl/v1/calls/$($firstCall.requestId)" -Headers @{Authorization = "Bearer $($otherKey.secret)"} -UseBasicParsing }

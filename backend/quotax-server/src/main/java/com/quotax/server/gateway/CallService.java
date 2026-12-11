@@ -10,6 +10,7 @@ import java.util.UUID;
 import com.quotax.common.ApiErrorCodes;
 import com.quotax.common.GatewayConstants;
 import com.quotax.pojo.dto.CallingApplicationDTO;
+import com.quotax.pojo.dto.CapSettlementDTO;
 import com.quotax.pojo.dto.DemoCallDTO;
 import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
@@ -17,6 +18,7 @@ import com.quotax.pojo.dto.QuotaMutationDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
 import com.quotax.pojo.dto.ReservationResultDTO;
 import com.quotax.pojo.dto.SnapshotDTO;
+import com.quotax.pojo.dto.TerminalConflictEventDTO;
 import com.quotax.pojo.dto.ValidatedCallDTO;
 import com.quotax.pojo.entity.GatewayCallEntity;
 import com.quotax.pojo.entity.ProviderReceiptEntity;
@@ -30,6 +32,7 @@ import com.quotax.server.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -44,11 +47,13 @@ public class CallService {
     private final QuotaService quotaService;
     private final ProviderGateway providerGateway;
     private final TransactionTemplate transactionTemplate;
+    private final ApplicationEventPublisher eventPublisher;
     private final long recoveryIntervalSeconds;
 
-    // 注入调用持久化、计价、额度、上游适配器、事务模板与恢复核验间隔。
+    // 注入调用持久化、计价、额度、上游适配器、事务模板、事件发布器与恢复核验间隔。
     public CallService(CallMapper mapper, PricingPolicy pricingPolicy, QuotaService quotaService,
                        ProviderGateway providerGateway, TransactionTemplate transactionTemplate,
+                       ApplicationEventPublisher eventPublisher,
                        @Value("${quotax.recovery.interval-seconds:" + GatewayConstants.RECOVERY_INTERVAL_SECONDS + "}")
                        long recoveryIntervalSeconds) {
         this.mapper = mapper;
@@ -56,6 +61,7 @@ public class CallService {
         this.quotaService = quotaService;
         this.providerGateway = providerGateway;
         this.transactionTemplate = transactionTemplate;
+        this.eventPublisher = eventPublisher;
         this.recoveryIntervalSeconds = recoveryIntervalSeconds;
     }
 
@@ -217,6 +223,38 @@ public class CallService {
         return mapper.findUsage(appId, from, to, status == null ? null : status.name(), limit);
     }
 
+    // 按全局请求编号读取调用记录，供对账复核使用。
+    public GatewayCallEntity findCallByRequestId(String requestId) {
+        return mapper.findByRequestId(requestId);
+    }
+
+    // 在调用方事务内按统一锁序执行超额调用的按预占上限结算，保留原算费用并记录差额。
+    public CapSettlementDTO approveCapSettlementInTx(String requestId) {
+        QuotaAccountEntity account = quotaService.lockSharedAccount();
+        GatewayCallEntity call = mapper.findByRequestIdForUpdate(requestId);
+        if (call == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.CALL_NOT_FOUND, "未找到该调用记录");
+        }
+        if (!CallVO.Status.PENDING_REVIEW.name().equals(call.status())
+                || call.calculatedPoints() == null
+                || call.calculatedPoints() <= call.reservedPoints()) {
+            throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.RECON_ACTION_NOT_ALLOWED,
+                    "当前调用不满足按预占上限结算条件");
+        }
+        long approvedPoints = call.reservedPoints();
+        long originalPoints = call.calculatedPoints();
+        long capDiff = Math.subtractExact(originalPoints, approvedPoints);
+        QuotaMutationDTO mutation = quotaService.settle(
+                account, call.appId(), call.requestId(), call.reservedPoints(), approvedPoints);
+        mapper.updateSettled(call.requestId(), approvedPoints, originalPoints,
+                call.inputTokens(), call.outputTokens(), mutation.ledgerId(),
+                call.resultText(), mutation.bookedAt(), mutation.bookedAt());
+        log.info("Call settled at reservation cap requestId={} appId={} reserved={} original={} diff={}",
+                call.requestId(), call.appId(), approvedPoints, originalPoints, capDiff);
+        return new CapSettlementDTO(call.requestId(), mutation.ledgerId(),
+                originalPoints, approvedPoints, capDiff, mutation.bookedAt());
+    }
+
     // 处理恢复任务对单笔调用的回执查询结果，有回执则推进终态，无回执则顺延或标记超期。
     public CallVO handleRecoveryLookup(String requestId, Optional<ProviderResultDTO> result) {
         if (result.isPresent()) {
@@ -326,7 +364,7 @@ public class CallService {
         mapper.insertReceipt(entity);
     }
 
-    // 当调用已处于终态时检查后到回执是否冲突，冲突时记录告警并保留原账务结果。
+    // 当调用已处于终态时检查后到回执是否冲突，冲突时记录告警、发布对账事件并保留原账务结果。
     private void checkTerminalConflict(GatewayCallEntity call, ProviderResultDTO providerResult) {
         if (providerResult == null || providerResult.receipt() == null) {
             return;
@@ -338,6 +376,12 @@ public class CallService {
                 || !Objects.equals(saved.outputTokens(), incoming.outputTokens()))) {
             log.warn("Conflicting receipt received for terminal call requestId={} status={} savedOutcome={} incomingOutcome={}",
                     call.requestId(), call.status(), saved.outcome(), incoming.outcome());
+            eventPublisher.publishEvent(new TerminalConflictEventDTO(
+                    call.requestId(), call.providerRequestId(), saved.id(), call.status(),
+                    saved.outcome(), incoming.outcome().name(),
+                    saved.inputTokens(), saved.outputTokens(),
+                    incoming.inputTokens(), incoming.outputTokens(),
+                    nowMicros()));
         }
     }
 

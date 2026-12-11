@@ -1,0 +1,41 @@
+CREATE TABLE reconciliation_diff (
+    id              CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    dedup_key       VARCHAR(160) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    rule            VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    status          VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    request_id      CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    book_day        DATE,
+    expected_value  VARCHAR(128) NOT NULL,
+    actual_value    VARCHAR(128) NOT NULL,
+    evidence_ids    TEXT NOT NULL,
+    scan_count      BIGINT NOT NULL DEFAULT 1,
+    first_seen_at   TIMESTAMP(6) NOT NULL,
+    last_seen_at    TIMESTAMP(6) NOT NULL,
+    resolved_at     TIMESTAMP(6),
+    updated_at      TIMESTAMP(6) NOT NULL,
+    CONSTRAINT uq_recon_diff_dedup UNIQUE (dedup_key),
+    CONSTRAINT ck_recon_diff_status CHECK (status IN ('OPEN', 'RESOLVED')),
+    CONSTRAINT ck_recon_diff_scan_count CHECK (scan_count >= 1),
+    INDEX ix_recon_diff_status_updated (status, updated_at, id),
+    INDEX ix_recon_diff_book_day (book_day, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE reconciliation_action (
+    id                          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    diff_id                     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    operation_id                VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    action_type                 VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    operator_name               VARCHAR(255) NOT NULL,
+    reason                      VARCHAR(255) NOT NULL,
+    before_status               VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    after_status                VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    original_calculated_points  BIGINT,
+    approved_charged_points     BIGINT,
+    cap_diff_points             BIGINT,
+    settlement_ledger_id        CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    created_at                  TIMESTAMP(6) NOT NULL,
+    CONSTRAINT fk_recon_action_diff FOREIGN KEY (diff_id) REFERENCES reconciliation_diff(id),
+    CONSTRAINT uq_recon_action_op UNIQUE (diff_id, operation_id),
+    CONSTRAINT ck_recon_action_type CHECK (action_type IN ('RECHECK', 'APPROVE_CAP', 'REBUILD_DRAFT')),
+    INDEX ix_recon_action_diff_created (diff_id, created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

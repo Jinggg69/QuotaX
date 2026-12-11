@@ -132,6 +132,27 @@ public class BillingService {
         return statementVO(bookDay);
     }
 
+    // 在事务内按当前结算流水重建草稿账单明细与合计，已发布账单不允许重建，供对账模块调用。
+    public BillVO rebuildDraft(LocalDate bookDay) {
+        transactionTemplate.executeWithoutResult(status -> {
+            DailyStatementEntity existing = mapper.findStatementForUpdate(bookDay);
+            if (existing == null) {
+                throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.STATEMENT_NOT_FOUND, "该入账日尚未出账");
+            }
+            if (!BillingConstants.STATUS_DRAFT.equals(existing.status())) {
+                throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.RECON_ACTION_NOT_ALLOWED,
+                        "仅允许重建草稿状态的日账单");
+            }
+            mapper.deleteLinesByBookDay(bookDay);
+            int inserted = mapper.insertLinesFromLedger(QuotaConstants.SHARED_ACCOUNT_ID,
+                    QuotaConstants.SETTLE_ACTION, bookDay);
+            mapper.refreshTotals(bookDay);
+            mapper.updateGeneratedAt(bookDay, Instant.now(clock).truncatedTo(ChronoUnit.MICROS));
+            log.info("Statement draft rebuilt bookDay={} lines={}", bookDay, inserted);
+        });
+        return statementVO(bookDay);
+    }
+
     // 每天上海时间 00:10 为上一自然日出账，并补出最近几天遗漏的账单。
     @Scheduled(cron = BillingConstants.GENERATE_CRON, zone = BillingConstants.GENERATE_ZONE)
     void scheduledGenerate() {

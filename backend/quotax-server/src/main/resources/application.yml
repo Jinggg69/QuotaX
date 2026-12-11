@@ -35,3 +35,6 @@ quotax:
     fixed-delay-ms: ${QUOTAX_RECOVERY_FIXED_DELAY_MS:30000}
   billing:
     enabled: ${QUOTAX_BILLING_ENABLED:true}
+  reconciliation:
+    enabled: ${QUOTAX_RECONCILIATION_ENABLED:true}
+    fixed-delay-ms: ${QUOTAX_RECONCILIATION_FIXED_DELAY_MS:60000}
