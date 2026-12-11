@@ -4,6 +4,7 @@ import App from './App.vue'
 import Apps from './Apps.vue'
 import Ledger from './Ledger.vue'
 import Quota from './Quota.vue'
+import Statements from './Statements.vue'
 import Workspace from './Workspace.vue'
 import './style.css'
 
@@ -12,7 +13,7 @@ export const sections = [
   { path: '/apps', title: '应用与 Key', component: Apps },
   { path: '/demo', title: '调用演示', component: Workspace },
   { path: '/usage', title: '用量与流水', component: Ledger },
-  { path: '/statements', title: '日账单', component: Workspace, endpoint: '/statements' },
+  { path: '/statements', title: '日账单', component: Statements },
   { path: '/reconciliation', title: '对账待办', component: Workspace, endpoint: '/recon-diffs' },
 ]
 

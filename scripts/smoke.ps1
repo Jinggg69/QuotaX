@@ -17,6 +17,9 @@ Assert-Status 200 { Invoke-WebRequest "$BaseUrl/actuator/health" -UseBasicParsin
 Assert-Status 200 { Invoke-WebRequest "$BaseUrl/v3/api-docs" -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/apps" -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/quota" -UseBasicParsing }
+Assert-Status 401 { Invoke-WebRequest "$admin/usage" -UseBasicParsing }
+Assert-Status 401 { Invoke-WebRequest "$admin/statements" -UseBasicParsing }
+Assert-Status 401 { Invoke-WebRequest "$admin/statements/preview" -UseBasicParsing }
 $csrf = Invoke-RestMethod "$admin/session/csrf" -SessionVariable session
 $headers = @{}
 $headers[$csrf.headerName] = $csrf.token
@@ -79,6 +82,8 @@ Assert-Status 409 { Invoke-WebRequest "$admin/grants" -Method Post -WebSession $
 Assert-Status 401 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -WebSession $session -UseBasicParsing }
 $bearer = @{Authorization = "Bearer $($key.secret)"}
 Assert-Status 404 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -Headers $bearer -UseBasicParsing }
+$previewBefore = Invoke-RestMethod "$admin/statements/preview" -WebSession $session
+if ($previewBefore.status -ne 'PREVIEW') { throw 'Expected PREVIEW status from statement preview' }
 $summaryKey = "smoke-summary-$([guid]::NewGuid())"
 $callHeaders = @{
     Authorization = "Bearer $($key.secret)"
@@ -120,6 +125,47 @@ $classifyCall = Invoke-RestMethod "$BaseUrl/v1/calls/classify" -Method Post -Hea
 if ($classifyCall.status -ne 'SETTLED' -or $classifyCall.reservedPoints -cne '5' -or $classifyCall.chargedPoints -cne '5') {
     throw 'Classify per-call route did not settle for 5 points'
 }
+$bookDay = $settleEntries[0].bookDay
+$usage = @(Invoke-RestMethod "$admin/usage?appId=$($app.id)&date=$bookDay&status=SETTLED" -WebSession $session)
+$summaryUsage = @($usage | Where-Object { $_.call.requestId -ceq $firstCall.requestId })
+$classifyUsage = @($usage | Where-Object { $_.call.requestId -ceq $classifyCall.requestId })
+if ($summaryUsage.Count -ne 1 -or $classifyUsage.Count -ne 1 -or
+    $null -ne $summaryUsage[0].call.result -or $summaryUsage[0].routeCode -ne 'summary' -or
+    $summaryUsage[0].call.chargedPoints -cne '18' -or $classifyUsage[0].call.chargedPoints -cne '5') {
+    throw 'Usage query did not return expected settled calls without result text'
+}
+$previewAfter = Invoke-RestMethod "$admin/statements/preview" -WebSession $session
+$previewApp = @($previewAfter.applications | Where-Object { $_.appId -ceq $app.id })
+if ($previewAfter.status -ne 'PREVIEW' -or $previewAfter.bookDay -ne $bookDay -or
+    $previewAfter.chargedPoints -cne [string]([long]$previewBefore.chargedPoints + 23) -or
+    $previewApp.Count -ne 1 -or $previewApp[0].count -ne 2 -or
+    $previewApp[0].inputTokens -ne 8 -or $previewApp[0].outputTokens -ne 5 -or
+    $previewApp[0].chargedPoints -cne '23') {
+    throw 'Statement preview did not match settled summary and classify charges'
+}
+$todayLines = @(Invoke-RestMethod "$admin/statements/$bookDay/lines" -WebSession $session)
+$summaryLine = @($todayLines | Where-Object { $_.requestId -ceq $firstCall.requestId })
+$classifyLine = @($todayLines | Where-Object { $_.requestId -ceq $classifyCall.requestId })
+if ($summaryLine.Count -ne 1 -or $summaryLine[0].callLedgerId -ne $firstCall.settlementLedgerId -or
+    -not $summaryLine[0].providerReceiptId -or $summaryLine[0].chargedPoints -cne '18' -or
+    $classifyLine.Count -ne 1 -or $classifyLine[0].chargedPoints -cne '5') {
+    throw 'Today statement lines did not trace back to calls, ledgers and receipts'
+}
+Assert-Status 403 { Invoke-WebRequest "$admin/statements/$bookDay/generate" -Method Post -WebSession $session -UseBasicParsing }
+Assert-Status 409 { Invoke-WebRequest "$admin/statements/$bookDay/generate" -Method Post -WebSession $session -Headers $headers -UseBasicParsing }
+Assert-Status 404 { Invoke-WebRequest "$admin/statements/2099-01-01/lines" -WebSession $session -UseBasicParsing }
+$yesterday = ([DateTime]::ParseExact($bookDay, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)).AddDays(-1).ToString('yyyy-MM-dd')
+$genFirst = Invoke-RestMethod "$admin/statements/$yesterday/generate" -Method Post -WebSession $session -Headers $headers
+$genSecond = Invoke-RestMethod "$admin/statements/$yesterday/generate" -Method Post -WebSession $session -Headers $headers
+if ($genFirst.bookDay -ne $yesterday -or $genSecond.bookDay -ne $yesterday -or
+    $genFirst.chargedPoints -cne $genSecond.chargedPoints -or $genFirst.status -ne $genSecond.status) {
+    throw 'Repeated statement generation did not preserve the original daily statement'
+}
+$statements = @(Invoke-RestMethod "$admin/statements" -WebSession $session)
+if ($yesterday -notin $statements.bookDay) {
+    throw 'Generated daily statement did not appear in statement list'
+}
+Assert-Status 200 { Invoke-WebRequest "$admin/statements/$yesterday/lines" -WebSession $session -UseBasicParsing }
 $otherApp = Invoke-RestMethod "$admin/apps" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body (@{name = "smoke-other-$([guid]::NewGuid())"} | ConvertTo-Json)
 $otherKey = Invoke-RestMethod "$admin/apps/$($otherApp.id)/keys" -Method Post -WebSession $session -Headers $headers
 Assert-Status 404 { Invoke-WebRequest "$BaseUrl/v1/calls/$($firstCall.requestId)" -Headers @{Authorization = "Bearer $($otherKey.secret)"} -UseBasicParsing }

@@ -157,16 +157,39 @@ tbody tr:hover { background: var(--hover); }
 .ledger-points { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .ledger-points span { color: var(--muted); }
 
+/* 页签、账单与状态标签 */
+.tab-bar { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; }
+.tab-btn { background: transparent; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: .55rem 1rem; margin-bottom: -1px; }
+.tab-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.tab-btn[aria-selected=true] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); background: transparent; }
+.usage-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 14rem)) auto; gap: .75rem; align-items: end; margin-bottom: .6rem; }
+.generate-form { display: grid; grid-template-columns: minmax(0, 16rem) auto; gap: .75rem; align-items: end; max-width: 520px; }
+.field-hint { font-size: .85rem; margin-top: .5rem; }
+.heading-inline { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.sub-table { margin-top: 1.15rem; }
+.sub-note { margin-top: .85rem; }
+.badge { display: inline-block; padding: .15rem .5rem; border-radius: var(--radius); font-size: .8rem; font-weight: 500; }
+.badge-neutral { background: var(--selected); color: var(--muted); }
+.badge-success { background: var(--success-soft); color: var(--success); }
+.badge-warning { background: var(--warning-soft); color: var(--warning); }
+.badge-danger { background: var(--danger-soft); color: var(--danger); }
+.row-selected { background: var(--selected); }
+.trace-cell { display: inline-flex; align-items: center; gap: .45rem; }
+.copy-btn { background: transparent; border: 1px solid var(--line-strong); color: var(--muted); padding: .15rem .45rem; font-size: .75rem; flex-shrink: 0; }
+.copy-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+
 @media (max-width: 850px) {
   .app-grid { grid-template-columns: 1fr; }
   .app-grid > .panel:first-child { padding-right: 0; border-right: 0; padding-bottom: 2rem; border-bottom: 1px solid var(--line); }
 }
+@media (max-width: 1050px) { .usage-filters { grid-template-columns: repeat(2, minmax(0, 14rem)); } }
 @media (max-width: 900px) { .ledger-actions { grid-column: 1 / -1; } }
 @media (max-width: 670px) {
   .balance-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .balance-available { grid-column: 1 / -1; border-bottom: 1px solid var(--line); }
   .balance-summary div:nth-child(2) { border-inline-start: 0; padding-left: 0; }
   .grant-fields { grid-template-columns: 1fr; }
+  .usage-filters, .generate-form { grid-template-columns: 1fr; }
 }
 @media (max-width: 600px) {
   .shell { display: block; }

@@ -212,6 +212,11 @@ public class CallService {
         return mapper.findDueForRecovery(now, staleBefore, limit);
     }
 
+    // 按可选的应用、发起时间半开区间 [from, to) 和状态查询调用记录，供用量查询使用。
+    public List<GatewayCallEntity> findUsage(String appId, Instant from, Instant to, CallVO.Status status, int limit) {
+        return mapper.findUsage(appId, from, to, status == null ? null : status.name(), limit);
+    }
+
     // 处理恢复任务对单笔调用的回执查询结果，有回执则推进终态，无回执则顺延或标记超期。
     public CallVO handleRecoveryLookup(String requestId, Optional<ProviderResultDTO> result) {
         if (result.isPresent()) {
@@ -377,6 +382,11 @@ public class CallService {
 
     // 将调用数据库记录转换为面向外部的 CallVO 响应。
     private static CallVO toVO(GatewayCallEntity call) {
+        return toCallVO(call, true);
+    }
+
+    // 将调用记录转换为 CallVO，可按需排除业务结果正文，供用量查询等模块复用。
+    public static CallVO toCallVO(GatewayCallEntity call, boolean includeResult) {
         return new CallVO(
                 call.requestId(),
                 call.idempotencyKey(),
@@ -386,7 +396,7 @@ public class CallService {
                 call.inputTokens(),
                 call.outputTokens(),
                 call.settlementLedgerId(),
-                call.resultText(),
+                includeResult ? call.resultText() : null,
                 call.reason());
     }
 

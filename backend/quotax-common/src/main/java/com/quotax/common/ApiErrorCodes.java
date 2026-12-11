@@ -11,6 +11,8 @@ public final class ApiErrorCodes {
     public static final String CALL_NOT_FOUND = "CALL_NOT_FOUND";
     public static final String IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT";
     public static final String DEMO_MODE_DISABLED = "DEMO_MODE_DISABLED";
+    public static final String STATEMENT_NOT_FOUND = "STATEMENT_NOT_FOUND";
+    public static final String STATEMENT_DAY_NOT_CLOSED = "STATEMENT_DAY_NOT_CLOSED";
     public static final String INVALID_REQUEST = "INVALID_REQUEST";
     public static final String NOT_IMPLEMENTED = "NOT_IMPLEMENTED";
     public static final String UNAUTHENTICATED = "UNAUTHENTICATED";

@@ -193,4 +193,23 @@ interface CallMapper {
     List<GatewayCallEntity> findDueForRecovery(@Param("now") Instant now,
                                                @Param("staleBefore") Instant staleBefore,
                                                @Param("limit") int limit);
+
+    // 按可选的应用、发起时间区间和状态筛选调用记录，按发起时间倒序返回。
+    @Select("<script>SELECT " + CALL_COLUMNS + """
+            FROM gateway_call
+            <where>
+                <if test="appId != null">AND app_id = #{appId}</if>
+                <if test="from != null">AND created_at &gt;= #{from}</if>
+                <if test="to != null">AND created_at &lt; #{to}</if>
+                <if test="status != null">AND status = #{status}</if>
+            </where>
+            ORDER BY created_at DESC, request_id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<GatewayCallEntity> findUsage(@Param("appId") String appId,
+                                      @Param("from") Instant from,
+                                      @Param("to") Instant to,
+                                      @Param("status") String status,
+                                      @Param("limit") int limit);
 }

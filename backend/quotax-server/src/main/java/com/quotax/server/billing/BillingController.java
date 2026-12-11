@@ -30,7 +30,7 @@ class BillingController {
         return billing.usage(appId, date, status);
     }
 
-    // 返回正式日账单列表。
+    // 返回已生成的日账单列表（含草稿与已发布）。
     @GetMapping("/statements")
     List<BillVO> statements() {
         return billing.statements();
@@ -46,5 +46,11 @@ class BillingController {
     @GetMapping("/statements/{date}/lines")
     List<BillLineVO> lines(@PathVariable LocalDate date) {
         return billing.lines(date);
+    }
+
+    // 为已结束的入账日手动出账，重复调用返回已有账单。
+    @PostMapping("/statements/{date}/generate")
+    BillVO generate(@PathVariable LocalDate date) {
+        return billing.generate(date);
     }
 }
