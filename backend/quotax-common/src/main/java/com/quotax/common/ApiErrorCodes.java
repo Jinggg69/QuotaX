@@ -7,6 +7,7 @@ public final class ApiErrorCodes {
     public static final String GRANT_CONFLICT = "GRANT_CONFLICT";
     public static final String QUOTA_LIMIT_EXCEEDED = "QUOTA_LIMIT_EXCEEDED";
     public static final String INSUFFICIENT_QUOTA = "INSUFFICIENT_QUOTA";
+    public static final String RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED";
     public static final String ROUTE_NOT_FOUND = "ROUTE_NOT_FOUND";
     public static final String CALL_NOT_FOUND = "CALL_NOT_FOUND";
     public static final String IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT";

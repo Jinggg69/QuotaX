@@ -1,0 +1,313 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ApiError, errorMessage } from './api'
+import {
+  actionDescription,
+  actionLabel,
+  availableActions,
+  diffStatusLabel,
+  fetchDifferences,
+  formatMetricValue,
+  newActionOperationId,
+  ruleLabel,
+  scanReconciliation,
+  submitReconAction,
+  type Difference,
+  type ReconActionType,
+} from './reconciliation'
+
+const statusFilter = ref('')
+const diffs = ref<Difference[]>([])
+const loading = ref(true)
+const error = ref('')
+
+const scanDate = ref('')
+const scanning = ref(false)
+const scanNotice = ref('')
+const scanError = ref('')
+
+const activeDiff = ref<Difference>()
+const activeActionType = ref<ReconActionType>()
+const pendingOperationId = ref('')
+const actionReason = ref('')
+const submitting = ref(false)
+const actionError = ref('')
+const actionNotice = ref('')
+
+const copiedKey = ref('')
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+
+const openCount = computed(() => diffs.value.filter(item => item.status === 'OPEN').length)
+const resolvedCount = computed(() => diffs.value.filter(item => item.status === 'RESOLVED').length)
+
+// 按差异状态返回对应的徽章样式类名。
+function statusBadgeClass(status: string) {
+  return status === 'RESOLVED' ? 'badge badge-success' : 'badge badge-warning'
+}
+
+// 加载符合当前状态筛选条件的对账差异列表。
+async function loadDifferences() {
+  loading.value = true
+  error.value = ''
+  try {
+    diffs.value = await fetchDifferences(statusFilter.value)
+  } catch (failure) {
+    error.value = errorMessage(failure)
+  } finally {
+    loading.value = false
+  }
+}
+
+// 手动触发一次全量或指定入账日的对账扫描并刷新列表。
+async function runScan() {
+  if (scanning.value) return
+  scanning.value = true
+  scanError.value = ''
+  scanNotice.value = ''
+  try {
+    const latest = await scanReconciliation(scanDate.value)
+    const open = latest.filter(item => item.status === 'OPEN').length
+    scanNotice.value = scanDate.value
+      ? `已完成 ${scanDate.value} 对账扫描，当前待处理差异 ${open} 条。`
+      : `已完成全量对账扫描，当前待处理差异 ${open} 条。`
+    if (statusFilter.value) {
+      await loadDifferences()
+    } else {
+      diffs.value = latest
+    }
+  } catch (failure) {
+    scanError.value = errorMessage(failure)
+  } finally {
+    scanning.value = false
+  }
+}
+
+// 打开指定差异的处理确认面板，并为该次操作重置表单与操作号。
+function openAction(diff: Difference, type: ReconActionType) {
+  activeDiff.value = diff
+  activeActionType.value = type
+  pendingOperationId.value = ''
+  actionReason.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
+}
+
+// 关闭差异处理面板并清除暂存的待重试操作号。
+function closeAction() {
+  activeDiff.value = undefined
+  activeActionType.value = undefined
+  pendingOperationId.value = ''
+  actionReason.value = ''
+  actionError.value = ''
+}
+
+// 提交差异处理动作，网络异常时保留原操作号以便幂等重试。
+async function submitAction() {
+  if (!activeDiff.value || !activeActionType.value || submitting.value) return
+  const reason = actionReason.value.trim()
+  if (!reason) {
+    actionError.value = '请输入处理原因。'
+    return
+  }
+  actionError.value = ''
+  actionNotice.value = ''
+  if (!pendingOperationId.value) {
+    pendingOperationId.value = newActionOperationId(activeActionType.value)
+  }
+  const opId = pendingOperationId.value
+  const diffId = activeDiff.value.id
+  const type = activeActionType.value
+
+  submitting.value = true
+  try {
+    const updated = await submitReconAction(diffId, { type, operationId: opId, reason })
+    actionNotice.value = `已完成“${actionLabel(type)}”，当前状态：${diffStatusLabel(updated.status)}（操作号 ${opId}）。`
+    closeAction()
+    await loadDifferences()
+  } catch (failure) {
+    if (failure instanceof ApiError && (failure.status === 400 || failure.status === 404 || failure.status === 409)) {
+      pendingOperationId.value = ''
+      actionError.value = failure.message
+    } else {
+      actionError.value = `暂未收到处理回执，请沿用原操作号重试（${errorMessage(failure)}）。`
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+
+// 复制关联证据编号，便于在流水、用量或账单页面定位追溯。
+async function copyEvidence(key: string, value: string) {
+  try {
+    await navigator.clipboard.writeText(value)
+    copiedKey.value = key
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => { copiedKey.value = '' }, 1600)
+  } catch {
+    // 剪贴板不可用时静默忽略，用户仍可直接选中复制。
+  }
+}
+
+// 打开页面时加载当前全部对账差异。
+onMounted(() => {
+  void loadDifferences()
+})
+</script>
+
+<template>
+  <header class="page-title">
+    <h1>对账待办</h1>
+  </header>
+
+  <div class="quota-sections">
+    <section class="panel" aria-labelledby="recon-scan-heading">
+      <div class="panel-heading quota-heading">
+        <h2 id="recon-scan-heading">对账总览与扫描</h2>
+        <button class="secondary" type="button" :disabled="loading || scanning" @click="loadDifferences">
+          刷新列表
+        </button>
+      </div>
+
+      <dl class="balance-summary">
+        <div class="balance-available">
+          <dt>待处理差异</dt>
+          <dd><strong>{{ openCount }}</strong></dd>
+        </div>
+        <div>
+          <dt>已解决差异</dt>
+          <dd><strong>{{ resolvedCount }}</strong></dd>
+        </div>
+        <div>
+          <dt>当前列表总数</dt>
+          <dd><strong>{{ diffs.length }}</strong></dd>
+        </div>
+      </dl>
+
+      <form class="recon-toolbar" @submit.prevent="runScan">
+        <div class="ledger-filter-field">
+          <label for="recon-status">状态筛选</label>
+          <select id="recon-status" v-model="statusFilter" :disabled="loading" @change="loadDifferences">
+            <option value="">全部状态</option>
+            <option value="OPEN">待处理</option>
+            <option value="RESOLVED">已解决</option>
+          </select>
+        </div>
+        <label>指定入账日扫描（留空则全量）
+          <input v-model="scanDate" type="date" :disabled="scanning">
+        </label>
+        <div class="ledger-actions">
+          <button :disabled="scanning">{{ scanning ? '正在扫描…' : '立即对账' }}</button>
+        </div>
+      </form>
+      <p class="muted field-hint">核对通过且无阻断差异的草稿日账单会在扫描后自动发布为正式账单。</p>
+      <p v-if="scanError" class="error sub-note" role="alert">{{ scanError }}</p>
+      <div v-if="scanNotice" class="grant-receipt" role="status">
+        <strong>扫描完成</strong>
+        <span>{{ scanNotice }}</span>
+      </div>
+      <div v-if="actionNotice" class="grant-receipt" role="status">
+        <strong>处理完成</strong>
+        <span>{{ actionNotice }}</span>
+      </div>
+    </section>
+
+    <section v-if="activeDiff && activeActionType" class="panel recon-action-panel" aria-labelledby="recon-action-heading">
+      <div class="panel-heading quota-heading">
+        <div class="heading-inline">
+          <h2 id="recon-action-heading">执行动作：{{ actionLabel(activeActionType) }}</h2>
+          <span class="badge badge-neutral">{{ ruleLabel(activeDiff.rule) }}</span>
+        </div>
+        <button class="quiet" type="button" :disabled="submitting" @click="closeAction">取消</button>
+      </div>
+      <p class="muted">{{ actionDescription(activeActionType, activeDiff) }}</p>
+      <p class="muted field-hint">
+        差异编号 <code>{{ activeDiff.id }}</code> · 期望值 {{ formatMetricValue(activeDiff.expected) }} · 实际值 {{ formatMetricValue(activeDiff.actual) }}
+      </p>
+      <form class="grant-form sub-note" @submit.prevent="submitAction">
+        <label>处理原因与核查结论
+          <textarea
+            v-model="actionReason"
+            maxlength="255"
+            rows="2"
+            :readonly="!!pendingOperationId || submitting"
+            placeholder="请记录核对依据或审批结论"
+            required
+          ></textarea>
+        </label>
+        <p v-if="actionError" class="error" role="alert">{{ actionError }}</p>
+        <p v-else-if="pendingOperationId && !submitting" class="muted">
+          将沿用原操作号 <code>{{ pendingOperationId }}</code> 幂等重试。
+        </p>
+        <div class="ledger-actions">
+          <button :disabled="submitting">
+            {{ submitting ? '正在提交…' : pendingOperationId ? '重试提交' : `确认${actionLabel(activeActionType)}` }}
+          </button>
+          <button class="secondary" type="button" :disabled="submitting" @click="closeAction">取消</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" aria-labelledby="recon-list-heading">
+      <h2 id="recon-list-heading">差异待办列表</h2>
+      <div aria-live="polite">
+        <p v-if="loading" class="muted">正在加载对账差异…</p>
+        <p v-else-if="error" class="error" role="alert">对账差异加载失败。{{ error }}</p>
+        <p v-else-if="!diffs.length" class="muted">暂无对账差异记录。</p>
+        <div v-else class="table-wrap ledger-table" tabindex="0" role="region" aria-label="差异待办列表">
+          <table aria-label="差异待办列表">
+            <thead>
+              <tr>
+                <th scope="col">规则</th>
+                <th scope="col">状态</th>
+                <th scope="col">期望值</th>
+                <th scope="col">实际值</th>
+                <th scope="col">关联证据</th>
+                <th scope="col">处理动作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="diff in diffs"
+                :key="diff.id"
+                :class="{ 'row-selected': activeDiff?.id === diff.id }"
+              >
+                <td><strong>{{ ruleLabel(diff.rule) }}</strong></td>
+                <td><span :class="statusBadgeClass(diff.status)">{{ diffStatusLabel(diff.status) }}</span></td>
+                <td class="ledger-points">{{ formatMetricValue(diff.expected) }}</td>
+                <td class="ledger-points">{{ formatMetricValue(diff.actual) }}</td>
+                <td class="evidence-col">
+                  <div class="evidence-list">
+                    <span v-for="(eid, index) in diff.evidenceIds" :key="`${diff.id}-${index}`" class="trace-cell">
+                      <code>{{ eid }}</code>
+                      <button
+                        class="copy-btn"
+                        type="button"
+                        @click="copyEvidence(`${diff.id}-${index}`, eid)"
+                      >
+                        {{ copiedKey === `${diff.id}-${index}` ? '已复制' : '复制' }}
+                      </button>
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <div v-if="availableActions(diff).length" class="ledger-actions">
+                    <button
+                      v-for="actionType in availableActions(diff)"
+                      :key="actionType"
+                      :class="actionType === 'RECHECK' ? 'quiet' : 'secondary'"
+                      type="button"
+                      @click="openAction(diff, actionType)"
+                    >
+                      {{ actionLabel(actionType) }}
+                    </button>
+                  </div>
+                  <span v-else class="muted">已处理</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>

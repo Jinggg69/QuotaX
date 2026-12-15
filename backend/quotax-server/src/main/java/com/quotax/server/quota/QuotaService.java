@@ -1,5 +1,6 @@
 package com.quotax.server.quota;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -23,10 +24,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class QuotaService {
     private final QuotaMapper mapper;
+    private final Clock clock;
 
-    // 注入额度账户的数据库访问接口。
-    public QuotaService(QuotaMapper mapper) {
+    // 注入额度账户访问接口和与账单共用的入账时钟。
+    public QuotaService(QuotaMapper mapper, Clock clock) {
         this.mapper = mapper;
+        this.clock = clock;
     }
 
     // 查询共享额度账户的可用点数、冻结点数和余额版本。
@@ -58,7 +61,7 @@ public class QuotaService {
             throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.QUOTA_LIMIT_EXCEEDED, "发放后额度或版本超出上限");
         }
 
-        Instant bookedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Instant bookedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
         QuotaLedgerEntity entry = new QuotaLedgerEntity(
                 UUID.randomUUID().toString(), account.id(), null, grant.operationId(), QuotaConstants.GRANT_ACTION,
                 operator, grant.reason(), points, account.available(), account.held(), account.version(),
@@ -151,7 +154,7 @@ public class QuotaService {
                                                 String action, String reason,
                                                 long afterAvailable, long afterHeld, long afterVersion,
                                                 long chargedPoints) {
-        Instant bookedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Instant bookedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
         String ledgerId = UUID.randomUUID().toString();
         QuotaLedgerEntity entry = new QuotaLedgerEntity(
                 ledgerId, account.id(), appId, requestId, action,

@@ -6,8 +6,6 @@
   <img alt="Java 21" src="https://img.shields.io/badge/Java-21-E76F00?style=flat-square&amp;logo=openjdk&amp;logoColor=white">
   <img alt="Spring Boot 3.5" src="https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?style=flat-square&amp;logo=springboot&amp;logoColor=white">
   <img alt="MySQL 8.4" src="https://img.shields.io/badge/MySQL-8.4-4479A1?style=flat-square&amp;logo=mysql&amp;logoColor=white">
-  <img alt="Redis" src="https://img.shields.io/badge/Redis-DC382D?style=flat-square&amp;logo=redis&amp;logoColor=white">
-  <img alt="RocketMQ" src="https://img.shields.io/badge/RocketMQ-B45309?style=flat-square&amp;logo=apacherocketmq&amp;logoColor=white">
   <img alt="Vue 3.5" src="https://img.shields.io/badge/Vue-3.5-42B883?style=flat-square&amp;logo=vuedotjs&amp;logoColor=white">
   <img alt="TypeScript 5.9" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white">
   <img alt="Vite 8" src="https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&amp;logo=vite&amp;logoColor=white">
@@ -49,6 +47,10 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 
 应用共用一个额度账户。运营人员可以发放点数，查看还有多少额度可用、多少已冻结。请求发往上游前，QuotaX 会先按预计最高费用预占额度。余额不足时，系统会拒绝这笔调用。
 
+### 应用限流
+
+启用后，同一应用的所有 Key、路由和演示调用共用一个 Redis 令牌桶。默认可连续发起 20 次新调用，之后每 100 毫秒补充一次。超限返回 HTTP 429 和 `RATE_LIMIT_EXCEEDED`，本次拒绝不会预占点数。调用方按 `Retry-After` 指定的秒数等待后，使用原幂等键和相同参数重试。查询与已入库请求的重放不消耗令牌。
+
 ### 调用计量
 
 按次接口使用固定单价。按 Token 计费的接口以回执为准，分别计算输入和输出 Token 的费用。
@@ -82,14 +84,6 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 运营人员可以打开差异记录查看关联凭证，跟进超期请求和有争议的费用，并记录复核结论。
 
 ## 技术亮点
-
-### Redis 限流
-
-在 API 入口用 Redis 限制请求速率，减轻突发流量对上游服务的影响。
-
-### RocketMQ 事件投递
-
-业务事件通过 RocketMQ 投递给下游消费者。消费者独立处理消息，API 可以先返回响应。
 
 ### 数据库事务
 
@@ -133,12 +127,20 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 | ------------------ | ------------------------------------------------------- |
 | 后端               | Java 21、Spring Boot 3.5、Spring Security、Maven 多模块 |
 | 数据库             | MySQL 8.4、MyBatis-Plus、Flyway                         |
-| 中间件             | Redis（接口限流）、RocketMQ（异步业务事件）             |
+| 分布式限流         | Redis 7.4、Spring Data Redis、Lua                      |
 | 前端               | Vue 3、Vue Router 4、TypeScript 5、Vite 8               |
 | 接口文档与健康检查 | Springdoc OpenAPI、Swagger UI、Spring Boot Actuator     |
 | 容器与代理         | Docker Compose、Nginx                                   |
 
 ## 本地开发
+
+首版使用模拟上游，摘要和分类均可在本地运行。RocketMQ 事件投递留待后续迭代。模拟上游的待查询回执保存在进程内，演示超时恢复期间请保持后端运行。
+
+Compose 默认启用限流。单独启动后端时默认关闭，设置 `QUOTAX_RATE_LIMIT_ENABLED=true` 即可启用，默认连接本机 Redis 的 6379 端口。所有后端实例需连接同一 Redis 库，可通过 `SPRING_DATA_REDIS_HOST`、`SPRING_DATA_REDIS_PORT` 和 `SPRING_DATA_REDIS_PASSWORD` 配置。使用 `QUOTAX_RATE_LIMIT_CAPACITY` 和 `QUOTAX_RATE_LIMIT_REFILL_INTERVAL_MS` 调整桶容量和补充间隔。
+
+Redis 不可用时，后端记录告警并按实例执行本地限流，集群总放行量可能增加。5 秒后有新请求时重试 Redis。详见[限流开发文档](docs/redis-rate-limit-development.md)。
+
+管理台的「调用演示」默认关闭。需要演示时，在 Compose 的 `.env` 中设置 `QUOTAX_DEMO_ENABLED=true`，或在本地启动后端前执行 `$env:QUOTAX_DEMO_ENABLED = 'true'`。演示会实际修改共享账户和流水，请使用独立测试库。
 
 ### 使用 Docker Compose
 
@@ -148,7 +150,7 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 Copy-Item .env.example .env
 ```
 
-保存配置后，在仓库根目录运行以下命令。Compose 会启动 MySQL、后端和管理台。
+保存配置后，在仓库根目录运行以下命令。Compose 会启动 MySQL、Redis、后端和管理台。
 
 ```sh
 docker compose up --build
@@ -186,9 +188,40 @@ npm.cmd run dev
 
 打开 [开发管理台](http://localhost:5173)。Vite 将接口请求代理到本机的 8080 端口。
 
-### 验证
+### 管理台演示
 
-在独立测试库上启动服务后，从仓库根目录运行以下命令。脚本使用当前终端的运营凭据，会创建测试应用并发放 100 点额度。如果运营用户名有调整，也需设置 `QUOTAX_OPERATOR_USERNAME`。
+从空测试库开始，开启演示模式后登录管理台，在「应用与 Key」创建应用，再到「余额与发放」发放 100 点。在「调用演示」选择该应用，依次点击以下预设和「发起演示调用」。
+
+| 操作 | 预期结果 |
+| --- | --- |
+| 正常摘要扣费，再用同一请求号提交 | 预占 30 点，实扣 18 点，重试后可用仍为 82 点 |
+| 明确失败释放 | 预占全额退回，可用 82 点，冻结 0 点 |
+| 超时待恢复 | 可用 52 点，冻结 30 点。默认约 30 至 60 秒后刷新「用量与流水」，确认已结算，可用 64 点 |
+| 按次分类扣费 | 实扣 5 点，可用 59 点 |
+| 实算超预占 | 打开「对账待办」，点击「立即对账」，核对原算 35 点、预占 30 点，填写原因后按上限结算。可用 29 点，冻结 0 点 |
+
+在「日账单」查看今日明细，用请求号和结算流水号核对「用量与流水」。同一上海入账日完成上述操作时，合计扣费 71 点，共四笔结算。
+
+### 自动化验证
+
+在 `backend/` 执行 `.\mvnw.cmd test` 运行计价、网关限流和故障降级测试。Redis 和 MySQL 集成测试默认跳过。使用独立的本机 Redis 时，在测试前设置 `$env:QUOTAX_TEST_REDIS_PORT = '6379'`，可额外验证两个客户端并发争用令牌、应用隔离、补充和过期。
+
+要验证并发预占、重复结算、失败释放、跨日恢复、账单差异和审批审计，先在独立的本机 MySQL 8.4 实例中创建专用账号，授权范围限定为测试库前缀。
+
+```sql
+CREATE USER 'quotax_test'@'localhost' IDENTIFIED BY 'replace-with-your-test-password';
+GRANT ALL ON `quotax\_test\_%`.* TO 'quotax_test'@'localhost';
+```
+
+在 `backend/` 运行以下命令。测试通过 Flyway 初始化随机命名的 `quotax_test_<随机串>` 库，每个用例结束后删除该库。测试使用独立的连接配置。
+
+```powershell
+$env:QUOTAX_TEST_DB_PORT = '3306'
+$env:QUOTAX_TEST_DB_PASSWORD = Read-Host 'QuotaX 测试库密码'
+.\mvnw.cmd test
+```
+
+在独立测试库上启动服务后，从仓库根目录运行以下命令。脚本使用当前终端的运营凭据，会创建测试应用、发放 100 点额度、执行扣费并生成和核对昨日账单。如果运营用户名有调整，也需设置 `QUOTAX_OPERATOR_USERNAME`。后端和脚本终端都启用 `QUOTAX_DEMO_ENABLED=true` 时，还会验证超预占审批。
 
 ```powershell
 $env:QUOTAX_OPERATOR_PASSWORD = Read-Host '运营登录密码'

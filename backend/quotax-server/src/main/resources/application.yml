@@ -1,6 +1,12 @@
 spring:
   application:
     name: quotax
+  data:
+    redis:
+      connect-timeout: 300ms
+      timeout: 300ms
+      repositories:
+        enabled: false
   datasource:
     url: ${QUOTAX_DB_URL:jdbc:mysql://127.0.0.1:3306/quotax?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}
     username: ${QUOTAX_DB_USER:quotax}
@@ -16,6 +22,9 @@ server:
         same-site: lax
         secure: ${QUOTAX_SECURE_COOKIE:false}
 management:
+  health:
+    redis:
+      enabled: false
   endpoints:
     web:
       exposure:
@@ -24,6 +33,10 @@ mybatis-plus:
   global-config:
     banner: false
 quotax:
+  rate-limit:
+    enabled: ${QUOTAX_RATE_LIMIT_ENABLED:false}
+    capacity: ${QUOTAX_RATE_LIMIT_CAPACITY:20}
+    refill-interval-ms: ${QUOTAX_RATE_LIMIT_REFILL_INTERVAL_MS:100}
   operator:
     username: ${QUOTAX_OPERATOR_USERNAME:Havertz}
     password: ${QUOTAX_OPERATOR_PASSWORD}

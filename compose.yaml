@@ -1,4 +1,7 @@
 services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
   mysql:
     image: mysql:8.4
     environment:
@@ -20,6 +23,11 @@ services:
       QUOTAX_DB_PASSWORD: ${QUOTAX_DB_PASSWORD:?Set QUOTAX_DB_PASSWORD in .env}
       QUOTAX_OPERATOR_USERNAME: ${QUOTAX_OPERATOR_USERNAME:-Havertz}
       QUOTAX_OPERATOR_PASSWORD: ${QUOTAX_OPERATOR_PASSWORD:?Set QUOTAX_OPERATOR_PASSWORD in .env}
+      QUOTAX_DEMO_ENABLED: ${QUOTAX_DEMO_ENABLED:-false}
+      SPRING_DATA_REDIS_HOST: redis
+      QUOTAX_RATE_LIMIT_ENABLED: ${QUOTAX_RATE_LIMIT_ENABLED:-true}
+      QUOTAX_RATE_LIMIT_CAPACITY: ${QUOTAX_RATE_LIMIT_CAPACITY:-20}
+      QUOTAX_RATE_LIMIT_REFILL_INTERVAL_MS: ${QUOTAX_RATE_LIMIT_REFILL_INTERVAL_MS:-100}
     depends_on:
       mysql:
         condition: service_healthy

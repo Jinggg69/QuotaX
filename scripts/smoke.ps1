@@ -9,7 +9,7 @@ function Assert-Status([int]$Expected, [scriptblock]$Request) {
         if (-not $_.Exception.Response) { throw }
         $actual = [int]$_.Exception.Response.StatusCode
     }
-    if ($actual -ne $Expected) { throw "Expected HTTP $Expected, got $actual" }
+    if ($actual -ne $Expected) { throw "Line $($MyInvocation.ScriptLineNumber): expected HTTP $Expected, got $actual" }
 }
 
 $admin = "$BaseUrl/admin/v1"
@@ -30,7 +30,10 @@ Invoke-RestMethod "$admin/session/login" -Method Post -WebSession $session -Head
 }
 $csrf = Invoke-RestMethod "$admin/session/csrf" -WebSession $session
 $headers[$csrf.headerName] = $csrf.token
-Assert-Status 403 { Invoke-WebRequest "$admin/apps" -Method Post -WebSession $session -UseBasicParsing }
+# 只共享登录 Cookie，避免 PowerShell 会话沿用此前写请求的 CSRF 请求头。
+$withoutCsrf = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$withoutCsrf.Cookies = $session.Cookies
+Assert-Status 403 { Invoke-WebRequest "$admin/apps" -Method Post -WebSession $withoutCsrf -UseBasicParsing }
 Assert-Status 400 { Invoke-WebRequest "$admin/apps" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body '{"name":""}' -UseBasicParsing }
 $app = Invoke-RestMethod "$admin/apps" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body (@{name = "smoke-$([guid]::NewGuid())"} | ConvertTo-Json)
 $key = Invoke-RestMethod "$admin/apps/$($app.id)/keys" -Method Post -WebSession $session -Headers $headers
@@ -127,7 +130,7 @@ if ($classifyCall.status -ne 'SETTLED' -or $classifyCall.reservedPoints -cne '5'
     throw 'Classify per-call route did not settle for 5 points'
 }
 $bookDay = $settleEntries[0].bookDay
-$usage = @(Invoke-RestMethod "$admin/usage?appId=$($app.id)&date=$bookDay&status=SETTLED" -WebSession $session)
+$usage = Invoke-RestMethod "$admin/usage?appId=$($app.id)&date=$bookDay&status=SETTLED" -WebSession $session
 $summaryUsage = @($usage | Where-Object { $_.call.requestId -ceq $firstCall.requestId })
 $classifyUsage = @($usage | Where-Object { $_.call.requestId -ceq $classifyCall.requestId })
 if ($summaryUsage.Count -ne 1 -or $classifyUsage.Count -ne 1 -or
@@ -144,7 +147,7 @@ if ($previewAfter.status -ne 'PREVIEW' -or $previewAfter.bookDay -ne $bookDay -o
     $previewApp[0].chargedPoints -cne '23') {
     throw 'Statement preview did not match settled summary and classify charges'
 }
-$todayLines = @(Invoke-RestMethod "$admin/statements/$bookDay/lines" -WebSession $session)
+$todayLines = Invoke-RestMethod "$admin/statements/$bookDay/lines" -WebSession $session
 $summaryLine = @($todayLines | Where-Object { $_.requestId -ceq $firstCall.requestId })
 $classifyLine = @($todayLines | Where-Object { $_.requestId -ceq $classifyCall.requestId })
 if ($summaryLine.Count -ne 1 -or $summaryLine[0].callLedgerId -ne $firstCall.settlementLedgerId -or
@@ -152,7 +155,7 @@ if ($summaryLine.Count -ne 1 -or $summaryLine[0].callLedgerId -ne $firstCall.set
     $classifyLine.Count -ne 1 -or $classifyLine[0].chargedPoints -cne '5') {
     throw 'Today statement lines did not trace back to calls, ledgers and receipts'
 }
-Assert-Status 403 { Invoke-WebRequest "$admin/statements/$bookDay/generate" -Method Post -WebSession $session -UseBasicParsing }
+Assert-Status 403 { Invoke-WebRequest "$admin/statements/$bookDay/generate" -Method Post -WebSession $withoutCsrf -UseBasicParsing }
 Assert-Status 409 { Invoke-WebRequest "$admin/statements/$bookDay/generate" -Method Post -WebSession $session -Headers $headers -UseBasicParsing }
 Assert-Status 404 { Invoke-WebRequest "$admin/statements/2099-01-01/lines" -WebSession $session -UseBasicParsing }
 $yesterday = ([DateTime]::ParseExact($bookDay, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)).AddDays(-1).ToString('yyyy-MM-dd')
@@ -162,16 +165,16 @@ if ($genFirst.bookDay -ne $yesterday -or $genSecond.bookDay -ne $yesterday -or
     $genFirst.chargedPoints -cne $genSecond.chargedPoints -or $genFirst.status -ne $genSecond.status) {
     throw 'Repeated statement generation did not preserve the original daily statement'
 }
-$statements = @(Invoke-RestMethod "$admin/statements" -WebSession $session)
+$statements = Invoke-RestMethod "$admin/statements" -WebSession $session
 if ($yesterday -notin $statements.bookDay) {
     throw 'Generated daily statement did not appear in statement list'
 }
 Assert-Status 200 { Invoke-WebRequest "$admin/statements/$yesterday/lines" -WebSession $session -UseBasicParsing }
-Assert-Status 403 { Invoke-WebRequest "$admin/recon-diffs/scan" -Method Post -WebSession $session -UseBasicParsing }
+Assert-Status 403 { Invoke-WebRequest "$admin/recon-diffs/scan" -Method Post -WebSession $withoutCsrf -UseBasicParsing }
 Assert-Status 400 { Invoke-WebRequest "$admin/recon-diffs?status=INVALID" -WebSession $session -UseBasicParsing }
 Assert-Status 404 { Invoke-WebRequest "$admin/recon-diffs/$([guid]::NewGuid())/actions" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body '{"type":"RECHECK","operationId":"missing-diff-op","reason":"smoke"}' -UseBasicParsing }
 [void](Invoke-RestMethod "$admin/recon-diffs/scan?date=$yesterday" -Method Post -WebSession $session -Headers $headers)
-$statementsAfterScan = @(Invoke-RestMethod "$admin/statements" -WebSession $session)
+$statementsAfterScan = Invoke-RestMethod "$admin/statements" -WebSession $session
 $yesterdayStatement = @($statementsAfterScan | Where-Object { $_.bookDay -eq $yesterday })
 if ($yesterdayStatement.Count -ne 1 -or $yesterdayStatement[0].status -ne 'PUBLISHED') {
     throw 'Clean draft statement was not published after reconciliation scan'
@@ -189,7 +192,7 @@ if ($env:QUOTAX_DEMO_ENABLED -eq 'true') {
     if ($overCapCall.status -ne 'PENDING_REVIEW' -or $overCapCall.reservedPoints -cne '30') {
         throw 'OVER_CAP demo call did not enter PENDING_REVIEW with 30 reserved points'
     }
-    $scanDiffs = @(Invoke-RestMethod "$admin/recon-diffs/scan" -Method Post -WebSession $session -Headers $headers)
+    $scanDiffs = Invoke-RestMethod "$admin/recon-diffs/scan" -Method Post -WebSession $session -Headers $headers
     $capDiffs = @($scanDiffs | Where-Object { $_.rule -eq 'OVER_CAP_CHARGE' -and $_.status -eq 'OPEN' -and ($overCapCall.requestId -in $_.evidenceIds) })
     if ($capDiffs.Count -ne 1 -or $capDiffs[0].expected -cne '35' -or $capDiffs[0].actual -cne '30') {
         throw 'Reconciliation scan did not create expected OVER_CAP_CHARGE difference'
@@ -216,6 +219,13 @@ Assert-Status 401 { Invoke-WebRequest "$admin/apps" -Headers $bearer -UseBasicPa
 Assert-Status 404 { Invoke-WebRequest "$admin/apps/$([guid]::NewGuid())/keys/$($key.id)" -Method Delete -WebSession $session -Headers $headers -UseBasicParsing }
 Assert-Status 204 { Invoke-WebRequest "$admin/apps/$($app.id)/keys/$($key.id)" -Method Delete -WebSession $session -Headers $headers -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$BaseUrl/v1/calls/example" -Headers $bearer -UseBasicParsing }
+$beforeRevokedCall = Invoke-RestMethod "$admin/quota" -WebSession $session
+$callHeaders['Idempotency-Key'] = "smoke-revoked-$([guid]::NewGuid())"
+Assert-Status 401 { Invoke-WebRequest "$BaseUrl/v1/calls/summary" -Method Post -Headers $callHeaders -ContentType 'application/json' -Body $summaryBody -UseBasicParsing }
+$afterRevokedCall = Invoke-RestMethod "$admin/quota" -WebSession $session
+if ($afterRevokedCall.version -cne $beforeRevokedCall.version) {
+    throw 'A revoked key changed the quota balance'
+}
 Assert-Status 204 { Invoke-WebRequest "$admin/session/logout" -Method Post -WebSession $session -Headers $headers -UseBasicParsing }
 Assert-Status 401 { Invoke-WebRequest "$admin/apps" -WebSession $session -UseBasicParsing }
 Write-Output 'QuotaX smoke checks passed.'

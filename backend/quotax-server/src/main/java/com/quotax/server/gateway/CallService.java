@@ -1,5 +1,6 @@
 package com.quotax.server.gateway;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -28,6 +29,8 @@ import com.quotax.server.pricing.PricingPolicy;
 import com.quotax.server.provider.ProviderGateway;
 import com.quotax.server.provider.ProviderTimeoutException;
 import com.quotax.server.quota.QuotaService;
+import com.quotax.server.ratelimit.CallRateLimiter;
+import com.quotax.server.ratelimit.RateLimitException;
 import com.quotax.server.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,11 +52,13 @@ public class CallService {
     private final TransactionTemplate transactionTemplate;
     private final ApplicationEventPublisher eventPublisher;
     private final long recoveryIntervalSeconds;
+    private final Clock clock;
+    private final CallRateLimiter rateLimiter;
 
-    // 注入调用持久化、计价、额度、上游适配器、事务模板、事件发布器与恢复核验间隔。
+    // 注入调用依赖、应用限流器及计算恢复期限的统一时钟。
     public CallService(CallMapper mapper, PricingPolicy pricingPolicy, QuotaService quotaService,
                        ProviderGateway providerGateway, TransactionTemplate transactionTemplate,
-                       ApplicationEventPublisher eventPublisher,
+                       ApplicationEventPublisher eventPublisher, Clock clock, CallRateLimiter rateLimiter,
                        @Value("${quotax.recovery.interval-seconds:" + GatewayConstants.RECOVERY_INTERVAL_SECONDS + "}")
                        long recoveryIntervalSeconds) {
         this.mapper = mapper;
@@ -62,6 +67,8 @@ public class CallService {
         this.providerGateway = providerGateway;
         this.transactionTemplate = transactionTemplate;
         this.eventPublisher = eventPublisher;
+        this.clock = clock;
+        this.rateLimiter = rateLimiter;
         this.recoveryIntervalSeconds = recoveryIntervalSeconds;
     }
 
@@ -70,7 +77,7 @@ public class CallService {
         return submit(app, route, requestKey, parameters, null);
     }
 
-    // 以可选演示场景执行完整的校验、幂等、预占、事务外派发与终态结算流程。
+    // 普通与演示调用共用幂等检查，仅对新请求限流，放行后再预占、派发与结算。
     public CallVO submit(CallingApplicationDTO app, String route, String requestKey,
                          ParametersDTO parameters, DemoCallDTO.Scenario scenario) {
         String idempotencyKey = validateIdempotencyKey(requestKey);
@@ -83,6 +90,16 @@ public class CallService {
         GatewayCallEntity fastExisting = mapper.findByIdempotencyKey(app.id(), idempotencyKey);
         if (fastExisting != null) {
             return verifyExisting(fastExisting, validated.fingerprint());
+        }
+
+        long retryAfter = rateLimiter.retryAfterSeconds(app.id());
+        if (retryAfter > 0) {
+            // 限流期间同键请求可能已提交，优先返回其结果或参数冲突。
+            GatewayCallEntity concurrent = mapper.findByIdempotencyKey(app.id(), idempotencyKey);
+            if (concurrent != null) {
+                return verifyExisting(concurrent, validated.fingerprint());
+            }
+            throw new RateLimitException(retryAfter);
         }
 
         ReservationResultDTO reservation = reserveInTransaction(app.id(), idempotencyKey, validated);
@@ -445,8 +462,8 @@ public class CallService {
     }
 
     // 获取截断到微秒精度的当前时间，与 MySQL TIMESTAMP(6) 对齐。
-    private static Instant nowMicros() {
-        return Instant.now().truncatedTo(ChronoUnit.MICROS);
+    private Instant nowMicros() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     // 判断字符串是否包含非空白内容。

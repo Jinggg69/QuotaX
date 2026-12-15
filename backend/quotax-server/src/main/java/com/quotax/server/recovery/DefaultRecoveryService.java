@@ -1,6 +1,6 @@
 package com.quotax.server.recovery;
 
-import java.time.Instant;
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,12 +22,14 @@ public class DefaultRecoveryService implements RecoveryService {
     private final CallService callService;
     private final ProviderGateway providerGateway;
     private final boolean enabled;
+    private final Clock clock;
 
-    // 注入调用网关服务、上游回执查询适配器与定时恢复开关。
-    public DefaultRecoveryService(CallService callService, ProviderGateway providerGateway,
+    // 注入网关、上游适配器、统一时钟与定时恢复开关。
+    public DefaultRecoveryService(CallService callService, ProviderGateway providerGateway, Clock clock,
                                   @Value("${quotax.recovery.enabled:true}") boolean enabled) {
         this.callService = callService;
         this.providerGateway = providerGateway;
+        this.clock = clock;
         this.enabled = enabled;
     }
 
@@ -42,7 +44,7 @@ public class DefaultRecoveryService implements RecoveryService {
     // 扫描到期的待核验或滞留调用，向模拟/上游查询回执并推进终态恢复。
     @Override
     public void recoverDueRequests() {
-        List<GatewayCallEntity> dueCalls = callService.findDueForRecovery(Instant.now(), RECOVERY_BATCH_SIZE);
+        List<GatewayCallEntity> dueCalls = callService.findDueForRecovery(clock.instant(), RECOVERY_BATCH_SIZE);
         for (GatewayCallEntity call : dueCalls) {
             try {
                 Optional<ProviderResultDTO> result = providerGateway.findResult(call.providerRequestId());
