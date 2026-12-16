@@ -77,9 +77,13 @@ public class CallService {
         return submit(app, route, requestKey, parameters, null);
     }
 
-    // 普通与演示调用共用幂等检查，仅对新请求限流，放行后再预占、派发与结算。
+    // 在限流和预占前拒绝不支持的演示请求，普通与演示调用共用幂等和结算流程。
     public CallVO submit(CallingApplicationDTO app, String route, String requestKey,
                          ParametersDTO parameters, DemoCallDTO.Scenario scenario) {
+        if (scenario != null && !providerGateway.supportsDemoScenarios()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, ApiErrorCodes.DEMO_MODE_DISABLED,
+                    "当前上游不支持演示调用");
+        }
         String idempotencyKey = validateIdempotencyKey(requestKey);
         if (scenario == DemoCallDTO.Scenario.OVER_CAP && !GatewayConstants.ROUTE_SUMMARY.equals(route)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST,

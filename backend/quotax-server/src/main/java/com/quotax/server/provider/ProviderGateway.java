@@ -9,6 +9,11 @@ import com.quotax.pojo.dto.ReceiptDTO;
 
 /** The receipt is issued by the provider adapter, rather than supplied by the caller. */
 public interface ProviderGateway {
+    // 仅允许显式支持模拟场景的上游接收管理台演示请求。
+    default boolean supportsDemoScenarios() {
+        return false;
+    }
+
     // 按上游请求编号查询可用的调用回执。
     Optional<ReceiptDTO> findReceipt(String providerRequestId);
 

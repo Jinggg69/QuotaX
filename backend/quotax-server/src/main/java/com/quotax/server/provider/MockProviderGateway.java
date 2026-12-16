@@ -22,6 +22,12 @@ public class MockProviderGateway implements ProviderGateway {
     private final Map<String, ProviderResultDTO> results = new ConcurrentHashMap<>();
     private final AtomicLong invocationCount = new AtomicLong();
 
+    // 允许管理台使用本地模拟场景。
+    @Override
+    public boolean supportsDemoScenarios() {
+        return true;
+    }
+
     // 按上游请求编号查询已生成的可信回执。
     @Override
     public Optional<ReceiptDTO> findReceipt(String providerRequestId) {

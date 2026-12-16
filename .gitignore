@@ -5,5 +5,8 @@
 /.quotax-local/
 /docs/*
 !/docs/redis-rate-limit-development.md
+!/docs/deepseek-preparation.md
 .env
+.env.*
+!.env.example
 *.log
