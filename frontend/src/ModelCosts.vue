@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { api, errorMessage } from './api'
 import { formatShanghaiTime, shanghaiToday } from './billing'
 import { decimal, fetchCosts, fetchPrices, type CostReport, type ModelPrice } from './cost'
@@ -8,7 +9,12 @@ import ModelPrices from './ModelPrices.vue'
 import { formatPoints } from './quota'
 
 const tab = ref<'report' | 'prices'>('report')
-const filters = reactive({ date: shanghaiToday(), appId: '', modelName: '' })
+const { query } = useRoute()
+const filters = reactive({
+  date: String(query.date || shanghaiToday()),
+  appId: String(query.appId || ''),
+  modelName: String(query.modelName || ''),
+})
 const applied = ref({ ...filters })
 const apps = ref<{ id: string; name: string }[]>([])
 const appNames = computed(() => new Map(apps.value.map(app => [app.id, app.name])))

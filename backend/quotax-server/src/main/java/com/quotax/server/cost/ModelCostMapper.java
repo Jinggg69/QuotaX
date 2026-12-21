@@ -31,10 +31,17 @@ interface ModelCostMapper {
             FROM gateway_call g LEFT JOIN model_cost c ON c.request_id = g.request_id
             WHERE g.provider_type = 'deepseek'
             """;
-    String DAY = CALLS + """
+    String FILTERED_CALLS = CALLS + """
             AND g.created_at &gt;= #{q.start} AND g.created_at &lt; #{q.end}
             <if test="q.appId != null">AND g.app_id = #{q.appId}</if>
             <if test="q.modelName != null">AND g.model_name = #{q.modelName}</if>
+            """;
+
+    String COUNTS = """
+            COUNT(*) AS total,
+            COUNT(CASE WHEN g.status = 'SETTLED' THEN c.amount END) AS estimated,
+            COUNT(CASE WHEN g.status = 'SETTLED' AND c.amount IS NULL THEN 1 END) AS missing,
+            COUNT(CASE WHEN g.status = 'PENDING_REVIEW' THEN 1 END) AS pending,
             """;
 
     // 查找计价日已生效的最近一版人民币报价。
@@ -64,18 +71,14 @@ interface ModelCostMapper {
             """)
     void save(ModelCostEntity cost);
 
-    // 汇总全日已结算且有依据的成本，仅将待核验调用列入待核验笔数。
-    @Select("<script>" + """
-            SELECT COUNT(*),
-                   COUNT(CASE WHEN g.status = 'SETTLED' THEN c.amount END),
-                   COUNT(CASE WHEN g.status = 'SETTLED' AND c.amount IS NULL THEN 1 END),
-                   COUNT(CASE WHEN g.status = 'PENDING_REVIEW' THEN 1 END),
+    // 与分析页共用状态计数，汇总当日已结算且有依据的费用。
+    @Select("<script>SELECT " + COUNTS + """
                    CAST(SUM(CASE WHEN g.status = 'SETTLED' THEN c.amount END) AS CHAR) AS estimated_cny
-            """ + DAY + "</script>")
+            """ + FILTERED_CALLS + "</script>")
     CostSummaryVO summary(@Param("q") CostQueryDTO query);
 
     // 按调用日期稳定分页，仅返回运营核对所需字段。
-    @Select("<script>" + DETAILS + DAY + " ORDER BY g.created_at DESC, g.request_id DESC LIMIT #{limit} OFFSET #{q.offset}</script>")
+    @Select("<script>" + DETAILS + FILTERED_CALLS + " ORDER BY g.created_at DESC, g.request_id DESC LIMIT #{limit} OFFSET #{q.offset}</script>")
     List<ModelCostVO> records(@Param("q") CostQueryDTO query, @Param("limit") int limit);
 
     // 批量补齐用量页的成本信息，避免逐笔查询。

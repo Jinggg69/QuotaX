@@ -8,6 +8,7 @@
 !/docs/deepseek-preparation.md
 !/docs/next-iteration.md
 !/docs/call-estimate-development.md
+!/docs/cost-analysis-development.md
 .env
 .env.*
 !.env.example

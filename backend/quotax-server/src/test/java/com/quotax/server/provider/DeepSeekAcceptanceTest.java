@@ -20,6 +20,7 @@ import com.quotax.pojo.dto.GrantDTO;
 import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.vo.CallVO;
 import com.quotax.server.billing.BillingService;
+import com.quotax.server.cost.CostAnalysisService;
 import com.quotax.server.cost.ModelCostService;
 import com.quotax.server.gateway.CallService;
 import com.quotax.server.quota.QuotaService;
@@ -67,6 +68,7 @@ class DeepSeekAcceptanceTest {
     @Autowired QuotaService quota;
     @Autowired BillingService billing;
     @Autowired ModelCostService costs;
+    @Autowired CostAnalysisService analysis;
     @Autowired ReconciliationService reconciliation;
 
     // 限定测试库为本机隔离的随机库。
@@ -107,7 +109,7 @@ class DeepSeekAcceptanceTest {
         }
     }
 
-    // 在上海午夜两侧插入独立核算样本，验证精确汇总覆盖全部分页且不包含 Mock。
+    // 在上海午夜两侧插入独立核算样本，验证分析与每日汇总一致且不包含 Mock。
     private void verifyAggregationAcrossPages() {
         String app = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO application (id, name) VALUES (?, ?)", app, "汇总样例");
@@ -129,11 +131,68 @@ class DeepSeekAcceptanceTest {
         assertThat(report.summary().estimated()).isEqualTo(1000);
         assertThat(new BigDecimal(report.summary().estimatedCny())).isEqualByComparingTo("0.453");
         assertThat(costs.report(day.plusDays(1), app, null, 1).summary().total()).isZero();
+        var range = analysis.analyze(day, day.plusDays(1), app, "deepseek-flash");
+        assertThat(range.summary().estimatedCny()).isEqualTo(report.summary().estimatedCny());
+        assertThat(range.trend().getFirst().metrics().total()).isEqualTo(1000);
+        assertThat(range.trend().getLast().metrics().total()).isZero();
+        assertThat(range.summary().cacheHitPercent()).isEqualTo("0.00");
+        assertThat(range.summary().chargedPoints()).isEqualTo("291000");
         jdbc.update("UPDATE gateway_call SET provider_type='mock' WHERE app_id=? AND idempotency_key='1'", app);
         assertThat(costs.report(day, app, null, 1).summary().total()).isEqualTo(999);
+        assertThat(analysis.analyze(day, day, app, null).summary().total()).isEqualTo(999);
     }
 
-    // 通过真实会话和 CSRF 校验运营试算，并检查额度不足不会冻结或发起上游请求。
+    // 验证跨日归属、加权命中率、缺失与异常状态以及应用榜外金额。
+    private void verifyAnalysis() {
+        LocalDate day = LocalDate.of(2025, 8, 1);
+        for (int i = 0; i < 12; i++) {
+            String app = "analysis-" + i;
+            jdbc.update("INSERT INTO application (id,name) VALUES (?,?)", app, app);
+            jdbc.update("""
+                    INSERT INTO gateway_call (request_id, app_id, idempotency_key, route_code, request_fingerprint,
+                        pricing_version, pricing_mode, reserved_points, charged_points, input_tokens, output_tokens,
+                        provider_request_id, status, reserve_ledger_id, created_at, updated_at, provider_type, model_name)
+                    VALUES (?,?, UUID(),'summary','digest','v1','TOKEN',500,20,10,5,UUID(),'SETTLED',UUID(),
+                        '2025-08-01 15:59:59','2025-08-02 00:00:01','deepseek','deepseek-flash')
+                    """, app, app);
+            jdbc.update("INSERT INTO model_cost (request_id,cache_hit,cache_miss,amount) VALUES (?,10,0,1)", app);
+        }
+        var ranking = analysis.analyze(day, day, null, null);
+        assertThat(ranking.applications()).hasSize(10);
+        assertThat(ranking.applications().getFirst().sharePercent()).isEqualTo("8.33");
+        jdbc.update("""
+                UPDATE gateway_call SET created_at='2025-08-01 16:00:00', app_id='analysis-0',
+                model_name='deepseek-v4-pro', input_tokens=90 WHERE request_id='analysis-1'
+                """);
+        jdbc.update("UPDATE model_cost SET cache_hit=0, cache_miss=90, amount=3 WHERE request_id='analysis-1'");
+        jdbc.update("UPDATE gateway_call SET app_id='analysis-0' WHERE request_id IN ('analysis-2','analysis-3','analysis-4')");
+        jdbc.update("UPDATE model_cost SET amount=NULL, cache_miss=100 WHERE request_id='analysis-2'");
+        jdbc.update("UPDATE gateway_call SET status='PENDING_REVIEW' WHERE request_id='analysis-3'");
+        jdbc.update("UPDATE gateway_call SET status='RELEASED' WHERE request_id='analysis-4'");
+        var range = analysis.analyze(day, day.plusDays(1), "analysis-0", null);
+        var totals = range.summary();
+        assertThat(totals.total()).isEqualTo(5);
+        assertThat(totals.estimated()).isEqualTo(2);
+        assertThat(totals.missing()).isOne();
+        assertThat(totals.pending()).isOne();
+        assertThat(totals.chargedPoints()).isEqualTo("60");
+        assertThat(totals.inputTokens()).isEqualTo("110");
+        assertThat(totals.outputTokens()).isEqualTo("15");
+        assertThat(totals.cacheHitPercent()).isEqualTo("10.00");
+        assertThat(totals.cacheInputTokens()).isEqualTo("100");
+        assertThat(new BigDecimal(totals.estimatedCny())).isEqualByComparingTo("4");
+        assertThat(range.models()).hasSize(2);
+        assertThat(range.models().getFirst().sharePercent()).isEqualTo("75.00");
+        assertThat(range.trend().getFirst().metrics().total()).isEqualTo(4);
+        assertThat(range.trend().getLast().metrics().total()).isOne();
+        var pro = analysis.analyze(day, day.plusDays(1), "analysis-0", "deepseek-v4-pro");
+        assertThat(pro.summary().total()).isOne();
+        assertThat(pro.trend().getFirst().metrics().estimatedCny()).isNull();
+        jdbc.update("UPDATE model_cost SET cache_miss=0 WHERE request_id='analysis-2'");
+        assertThat(analysis.analyze(day, day, "analysis-0", null).summary().cacheInputTokens()).isEqualTo("20");
+    }
+
+    // 通过真实会话和 CSRF 校验运营试算及分析权限，并检查额度不足不会冻结或派发。
     private void verifyEstimates(String secret) throws Exception {
         String url = "/admin/v1/calls/summary/estimate";
         String text = "a".repeat(707 - DeepSeekConstants.MESSAGE_OVERHEAD_TOKENS
@@ -142,6 +201,8 @@ class DeepSeekAcceptanceTest {
         String body = json.writeValueAsString(new ParametersDTO(text, 200));
         var before = quota.balance();
         var session = new MockHttpSession();
+        String reportPath = "/admin/v1/model-costs/analysis?startDate=2026-12-01&endDate=2026-12-07";
+        mvc.perform(get(reportPath)).andExpect(status().isUnauthorized());
         var csrf = json.readTree(mvc.perform(get("/admin/v1/session/csrf").session(session))
                 .andReturn().getResponse().getContentAsByteArray());
         String headerName = csrf.get("headerName").asText();
@@ -149,6 +210,11 @@ class DeepSeekAcceptanceTest {
                         .contentType("application/json").content(body)).andExpect(status().isUnauthorized());
         mvc.perform(post("/admin/v1/session/login").session(session).header(headerName, csrf.get("token").asText())
                         .param("username", "Havertz").param("password", "test-only")).andExpect(status().isNoContent());
+        mvc.perform(get(reportPath).session(session)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.summary.total").value(0)).andExpect(jsonPath("$.trend.length()").value(7));
+        mvc.perform(get("/admin/v1/model-costs/analysis?startDate=2026-12-07&endDate=2026-12-01").session(session))
+                .andExpect(status().isBadRequest());
         mvc.perform(post(url).session(session).contentType("application/json").content(body)).andExpect(status().isForbidden());
         String token = json.readTree(mvc.perform(get("/admin/v1/session/csrf").session(session))
                 .andReturn().getResponse().getContentAsByteArray()).get("token").asText();
@@ -177,7 +243,7 @@ class DeepSeekAcceptanceTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM model_cost", Integer.class)).isZero();
     }
 
-    // 验证运营试算、应用鉴权、派发、事务计费、幂等、核验、审批及流水，最后清理专用库。
+    // 验证运营试算、应用鉴权、派发、事务计费、幂等、核验、审批、流水与成本分析，最后清理专用库。
     @Test
     void settlesOrReviewsWithoutDuplicateDispatch() throws Exception {
         try {
@@ -261,6 +327,7 @@ class DeepSeekAcceptanceTest {
             assertThat(costs.report(day, app.id(), "deepseek-v4-pro", 1).summary().estimatedCny()).isNull();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM model_cost", Integer.class)).isEqualTo(6);
             verifyAggregationAcrossPages();
+            verifyAnalysis();
         } finally {
             assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DATABASE);
             jdbc.execute("DROP DATABASE " + DATABASE);

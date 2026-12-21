@@ -5,6 +5,9 @@ import java.util.Set;
 
 public final class ModelCostConstants {
     public static final String PATH = "/model-costs";
+    public static final String ANALYSIS_PATH = "/analysis";
+    public static final int ANALYSIS_MAX_DAYS = 90;
+    public static final int APPLICATION_RANK_LIMIT = 10;
     public static final String PEAK = "PEAK";
     public static final String OFF_PEAK = "OFF_PEAK";
     public static final int PAGE_SIZE = 25;

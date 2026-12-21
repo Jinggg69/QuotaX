@@ -15,6 +15,8 @@ export const sections = [
   { path: '/apps', title: '应用与 Key', component: Apps },
   { path: '/demo', title: '调用演示', component: Demo },
   { path: '/usage', title: '用量与流水', component: Ledger },
+  // 按需加载成本分析，避免首屏引入趋势图代码。
+  { path: '/cost-analysis', title: '成本分析', component: () => import('./CostAnalysis.vue') },
   { path: '/model-costs', title: '模型成本', component: ModelCosts },
   { path: '/statements', title: '日账单', component: Statements },
   { path: '/reconciliation', title: '对账待办', component: Reconciliation },

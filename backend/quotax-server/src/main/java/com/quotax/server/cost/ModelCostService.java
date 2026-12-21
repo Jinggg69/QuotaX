@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -148,15 +149,25 @@ public class ModelCostService {
     // 以同一只读快照返回上海调用日的全量汇总及指定页明细。
     @Transactional(readOnly = true)
     public CostReportVO report(LocalDate date, String appId, String modelName, int page) {
-        if (page < 1 || date.getYear() < 1970 || date.getYear() > 2038) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "调用日期或页码无效");
+        if (page < 1) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "页码无效");
         }
-        var query = new CostQueryDTO(date.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant(),
-                date.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant(),
-                appId == null || appId.isBlank() ? null : appId, modelName == null || modelName.isBlank() ? null : modelName,
-                (page - 1L) * ModelCostConstants.PAGE_SIZE);
+        var query = costQuery(date, date, appId, modelName, (page - 1L) * ModelCostConstants.PAGE_SIZE);
         return new CostReportVO(mapper.summary(query), mapper.records(query, ModelCostConstants.PAGE_SIZE),
                 ModelCostConstants.PAGE_SIZE);
+    }
+
+    // 统一每日明细与趋势使用的上海调用日边界和应用、模型筛选条件。
+    static CostQueryDTO costQuery(LocalDate start, LocalDate end, String appId, String modelName, long offset) {
+        if (start.getYear() < 1970 || end.getYear() > 2038 || start.isAfter(end)
+                || ChronoUnit.DAYS.between(start, end) >= ModelCostConstants.ANALYSIS_MAX_DAYS) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST,
+                    "请在 1970 至 2038 年内选择连续 1 至 " + ModelCostConstants.ANALYSIS_MAX_DAYS + " 天");
+        }
+        return new CostQueryDTO(start.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant(),
+                end.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant(),
+                appId == null || appId.isBlank() ? null : appId,
+                modelName == null || modelName.isBlank() ? null : modelName, offset);
     }
 
     // 只为真实模型调用批量读取成本快照。
