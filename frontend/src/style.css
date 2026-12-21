@@ -161,7 +161,7 @@ tbody tr:hover { background: var(--hover); }
 .tab-bar { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; }
 .tab-btn { background: transparent; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: .55rem 1rem; margin-bottom: -1px; }
 .tab-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.tab-btn[aria-selected=true] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); background: transparent; }
+.tab-btn[aria-selected=true], .tab-btn[aria-pressed=true] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); background: transparent; }
 .usage-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 14rem)) auto; gap: .75rem; align-items: end; margin-bottom: .6rem; }
 .generate-form { display: grid; grid-template-columns: minmax(0, 16rem) auto; gap: .75rem; align-items: end; max-width: 520px; }
 .field-hint { font-size: .85rem; margin-top: .5rem; }

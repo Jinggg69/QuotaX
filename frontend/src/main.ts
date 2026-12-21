@@ -4,6 +4,7 @@ import App from './App.vue'
 import Apps from './Apps.vue'
 import Demo from './Demo.vue'
 import Ledger from './Ledger.vue'
+import ModelCosts from './ModelCosts.vue'
 import Quota from './Quota.vue'
 import Reconciliation from './Reconciliation.vue'
 import Statements from './Statements.vue'
@@ -14,6 +15,7 @@ export const sections = [
   { path: '/apps', title: '应用与 Key', component: Apps },
   { path: '/demo', title: '调用演示', component: Demo },
   { path: '/usage', title: '用量与流水', component: Ledger },
+  { path: '/model-costs', title: '模型成本', component: ModelCosts },
   { path: '/statements', title: '日账单', component: Statements },
   { path: '/reconciliation', title: '对账待办', component: Reconciliation },
 ]

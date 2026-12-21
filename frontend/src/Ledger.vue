@@ -9,6 +9,7 @@ import {
   routeLabel,
   type UsageRecord,
 } from './billing'
+import CostAmount from './CostAmount.vue'
 import LedgerTable from './LedgerTable.vue'
 import { fetchLedger, formatPoints, type LedgerEntry } from './quota'
 
@@ -45,10 +46,10 @@ function callBadgeClass(status: string) {
   return 'badge badge-neutral'
 }
 
-// 格式化单笔调用的输入与输出 Token 用量，按次计费无 Token 时返回占位符。
+// 格式化单笔调用的输入与输出 Token 用量，缺失的计量值以占位符展示。
 function formatTokens(input: number | null, output: number | null) {
   if (input === null && output === null) return '—'
-  return `${input ?? 0} / ${output ?? 0}`
+  return `${input ?? '—'} / ${output ?? '—'}`
 }
 
 // 获取应用选项，失败时仍允许按日期和状态筛选流水与用量。
@@ -182,7 +183,7 @@ onMounted(() => {
     role="tabpanel"
     aria-labelledby="tab-usage"
   >
-    <h2>调用用量</h2>
+    <div class="panel-heading"><h2>调用用量</h2><RouterLink to="/model-costs">查看每日模型成本</RouterLink></div>
     <form class="usage-filters" @submit.prevent="loadUsage">
       <div class="ledger-filter-field">
         <label for="usage-app">应用</label>
@@ -229,6 +230,8 @@ onMounted(() => {
               <th scope="col">状态</th>
               <th scope="col">用量（入 / 出 Token）</th>
               <th scope="col">预占 / 实扣（点）</th>
+              <th scope="col">缓存命中 / 未命中</th>
+              <th scope="col">估算费用（元）</th>
               <th scope="col">流水与说明</th>
             </tr>
           </thead>
@@ -250,6 +253,10 @@ onMounted(() => {
                 <span>{{ formatPoints(item.call.reservedPoints) }}</span> /
                 <strong>{{ item.call.chargedPoints === null ? '—' : formatPoints(item.call.chargedPoints) }}</strong>
               </td>
+              <td class="ledger-reference">
+                {{ item.cost ? formatTokens(item.cost.cacheHit, item.cost.cacheMiss) : '—' }}
+              </td>
+              <td><CostAmount v-if="item.cost" :cost="item.cost" /><span v-else>—</span></td>
               <td class="ledger-reference">
                 <code v-if="item.call.settlementLedgerId">{{ item.call.settlementLedgerId }}</code>
                 <span v-if="item.upstreamResponseId" class="muted">上游响应 <code>{{ item.upstreamResponseId }}</code></span>

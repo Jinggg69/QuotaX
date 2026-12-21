@@ -144,6 +144,16 @@ Redis 不可用时，后端记录告警并按实例执行本地限流，集群�
 
 管理台的「调用演示」默认关闭。需要演示时，在 Compose 的 `.env` 中设置 `QUOTAX_DEMO_ENABLED=true`，或在本地启动后端前执行 `$env:QUOTAX_DEMO_ENABLED = 'true'`。演示会实际修改共享账户和流水，请使用独立测试库。
 
+### AI 模型成本管理
+
+启动新版后端会自动执行 Flyway V7。运营登录后打开「模型成本」，按上海调用发起日、应用和请求模型查询 DeepSeek 的估算费用。点击明细金额可以查看计价时间、版本、来源和三项单价。「用量与流水 → 调用用量」也显示缓存用量和单笔估算。
+
+- 每笔成本为（命中输入量 × 命中价 + 未命中输入量 × 未命中价 + 输出量 × 输出价）÷ 1,000,000。单价按人民币元计，金额保留最多 12 位小数。缓存拆分来自 [DeepSeek 回执](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)。
+- 首版按 [DeepSeek 价格表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 在 2026-12-21 的报价初始化。周一至周五上海时间 09:00–12:00、14:00–18:00 按高峰计，含起点、不含终点。周末及节假日全天按空闲计。节假日按[国务院办公厅公布的 2027 年放假区间](https://gaj.wuhan.gov.cn/jmzx/gwyxx/202611/t20261106_2875651.html)估算，周末调休上班仍按空闲计。后续年度需更新 `ModelCostConstants` 日历才能估算工作日高峰。
+- 选价优先使用模型生成时间，缺失时使用调用发起时间。价格版本由模型和上海生效日标识，持续至下一版本生效。运营可在「价格版本」复制已有价格，填写未来日期和来源后发布。单价不自动同步，已发布的版本不可覆盖。
+- 每日总额只包含用量完整且已结算的真实调用。历史缺少缓存明细、模型不匹配、缺价或日历不确定时显示“依据不足”。待核验、已释放和处理中调用不计入总额，Mock 不进入成本报表。没有可估算记录时金额为空。供应商确认费用需另行核对，内部点数、预占和按入账日生成的日账单仍按原规则处理。
+- 运营接口为 `GET /admin/v1/model-costs?date=2026-12-21`（可选 `appId`、`modelName` 和从 1 开始的 `page`），以及 `GET`、`POST /admin/v1/model-costs/prices`。写请求沿用运营会话和 CSRF 校验。
+
 ### 使用 Docker Compose
 
 安装 Docker 和 Docker Compose。首次启动前，在仓库根目录将 `.env.example` 复制为 `.env`，填写 `QUOTAX_DB_PASSWORD` 和 `QUOTAX_OPERATOR_PASSWORD`。运营用户名默认为 `Havertz`，可通过 `QUOTAX_OPERATOR_USERNAME` 修改。

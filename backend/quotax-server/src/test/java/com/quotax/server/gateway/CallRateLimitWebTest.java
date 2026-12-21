@@ -8,6 +8,7 @@ import com.quotax.common.GatewayConstants;
 import com.quotax.pojo.dto.CallingApplicationDTO;
 import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.entity.GatewayCallEntity;
+import com.quotax.server.cost.ModelCostService;
 import com.quotax.server.pricing.DefaultPricingPolicy;
 import com.quotax.server.provider.ProviderGateway;
 import com.quotax.server.quota.QuotaService;
@@ -41,6 +42,7 @@ class CallRateLimitWebTest {
     @Autowired DefaultPricingPolicy pricing;
     @MockitoBean CallMapper mapper;
     @MockitoBean CallRateLimiter limiter;
+    @MockitoBean ModelCostService costs;
     @MockitoBean QuotaService quota;
     @MockitoBean ProviderGateway provider;
     @MockitoBean TransactionTemplate transactions;

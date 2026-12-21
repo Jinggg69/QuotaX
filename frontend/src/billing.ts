@@ -1,4 +1,5 @@
 import { api, change } from './api'
+import type { ModelCost } from './cost'
 
 export type CallStatus = 'RESERVED' | 'IN_FLIGHT' | 'PENDING_REVIEW' | 'SETTLED' | 'RELEASED'
 
@@ -26,6 +27,7 @@ export interface UsageRecord {
   latencyMs: number | null
   calledAt: string
   call: CallRecord
+  cost: ModelCost | null
 }
 
 export interface AppTotal {
@@ -125,6 +127,11 @@ export function generateStatement(bookDay: string) {
 // 将 ISO 时间戳格式化为上海时区的日期时间文本。
 export function formatShanghaiTime(value: string) {
   return shanghaiTimeFormat.format(new Date(value))
+}
+
+// 获取上海当前日期作为成本查询默认值。
+export function shanghaiToday() {
+  return shanghaiDayFormat.format(new Date())
 }
 
 // 计算上海时区昨天的 YYYY-MM-DD 日期字符串，用作手动出账默认日期。

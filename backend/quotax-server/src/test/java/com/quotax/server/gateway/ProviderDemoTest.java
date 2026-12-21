@@ -27,7 +27,7 @@ class ProviderDemoTest {
         var pricing = mock(PricingPolicy.class);
         var mapper = mock(CallMapper.class);
         var quota = mock(QuotaService.class);
-        var service = new CallService(mapper, pricing, quota, gateway, null, null, null, limiter, 30);
+        var service = new CallService(mapper, pricing, quota, gateway, null, null, null, limiter, null, 30);
         for (var scenario : DemoCallDTO.Scenario.values()) {
             assertThatThrownBy(() -> service.submit(new CallingApplicationDTO("app"), "summary",
                     "key", new ParametersDTO("测试", 10), scenario))

@@ -22,6 +22,7 @@ import com.quotax.pojo.vo.BillVO;
 import com.quotax.pojo.vo.CallVO;
 import com.quotax.pojo.vo.UsageVO;
 import com.quotax.server.gateway.CallService;
+import com.quotax.server.cost.ModelCostService;
 import com.quotax.server.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,28 +40,33 @@ public class BillingService {
     private final BillingMapper mapper;
     private final CallService callService;
     private final TransactionTemplate transactionTemplate;
+    private final ModelCostService costs;
     private final Clock clock;
     private final boolean enabled;
 
-    // 注入账单持久化、调用查询、事务模板、入账时钟与定时出账开关。
+    // 注入账单持久化、调用与成本查询、事务模板、入账时钟与定时出账开关。
     public BillingService(BillingMapper mapper, CallService callService, TransactionTemplate transactionTemplate,
-                          Clock clock, @Value("${quotax.billing.enabled:true}") boolean enabled) {
+                          Clock clock, ModelCostService costs, @Value("${quotax.billing.enabled:true}") boolean enabled) {
         this.mapper = mapper;
         this.callService = callService;
         this.transactionTemplate = transactionTemplate;
         this.clock = clock;
+        this.costs = costs;
         this.enabled = enabled;
     }
 
-    // 按应用、上海发起日及状态查询用量和上游追踪信息，排除业务正文。
+    // 按应用、上海发起日及状态查询用量、成本与上游追踪信息，排除业务正文。
     public List<UsageVO> usage(String appId, LocalDate date, CallVO.Status status) {
         Instant from = date == null ? null : date.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant();
         Instant to = date == null ? null : date.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant();
         String app = appId == null || appId.isBlank() ? null : appId;
-        return callService.findUsage(app, from, to, status, BillingConstants.USAGE_MAX_ROWS).stream()
+        var calls = callService.findUsage(app, from, to, status, BillingConstants.USAGE_MAX_ROWS);
+        var snapshots = costs.costs(calls);
+        return calls.stream()
                 .map(call -> new UsageVO(call.appId(), call.routeCode(), call.createdAt(),
                         CallService.toCallVO(call, false), call.providerType(), call.modelName(),
-                        call.upstreamResponseId(), call.upstreamModel(), call.finishReason(), call.latencyMs()))
+                        call.upstreamResponseId(), call.upstreamModel(), call.finishReason(), call.latencyMs(),
+                        snapshots.get(call.requestId())))
                 .toList();
     }
 

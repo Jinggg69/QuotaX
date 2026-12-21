@@ -62,6 +62,15 @@ final class DeepSeekProtocol {
         return RESPONSE.readValue(body);
     }
 
+    // 可选计量字段只接受非负整数，异常值不干扰主用量的严格反序列化。
+    static Long optionalCount(Object raw) {
+        if (raw instanceof Integer || raw instanceof Long) {
+            long value = ((Number) raw).longValue();
+            return value >= 0 ? value : null;
+        }
+        return null;
+    }
+
     // 校验完成状态、内容和用量，只用本地派发编号生成可结算的成功回执。
     static ProviderResultDTO toResult(String providerRequestId, String route, DeepSeekResponseVO response) {
         if (response == null || response.id() == null || response.id().isBlank()

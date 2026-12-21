@@ -1,21 +1,25 @@
 package com.quotax.server.provider;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.quotax.common.DeepSeekConstants;
+import com.quotax.common.QuotaConstants;
 import com.quotax.pojo.dto.ActionDTO;
 import com.quotax.pojo.dto.CallingApplicationDTO;
 import com.quotax.pojo.dto.GrantDTO;
 import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.vo.CallVO;
 import com.quotax.server.billing.BillingService;
+import com.quotax.server.cost.ModelCostService;
 import com.quotax.server.gateway.CallService;
 import com.quotax.server.quota.QuotaService;
 import com.quotax.server.reconciliation.ReconciliationService;
@@ -58,6 +62,7 @@ class DeepSeekAcceptanceTest {
     @Autowired CallService calls;
     @Autowired QuotaService quota;
     @Autowired BillingService billing;
+    @Autowired ModelCostService costs;
     @Autowired ReconciliationService reconciliation;
 
     // 限定测试库为本机隔离的随机库。
@@ -68,7 +73,7 @@ class DeepSeekAcceptanceTest {
                 + "?createDatabaseIfNotExist=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true");
     }
 
-    // 替换生产适配器的网络目标，只在本机应答摘要、分类、明确拒绝及故障。
+    // 替换生产适配器的网络目标，只在本机应答带缓存用量的摘要、分类、明确拒绝及故障。
     static DeepSeekProviderGateway deepSeekProviderGateway() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
@@ -76,7 +81,10 @@ class DeepSeekAcceptanceTest {
                 HITS.incrementAndGet();
                 String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 int status = request.contains("reject-me") ? 401 : request.contains("fail-me") ? 503 : 200;
-                byte[] body = DeepSeekProviderGatewayTest.RESPONSE.getBytes(StandardCharsets.UTF_8);
+                String response = DeepSeekProviderGatewayTest.RESPONSE
+                        .replace("\"id\"", "\"created\":1797868860,\"id\"")
+                        .replace("\"total_tokens\":45", "\"total_tokens\":45,\"prompt_cache_hit_tokens\":8,\"prompt_cache_miss_tokens\":32");
+                byte[] body = response.getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
             }
@@ -95,7 +103,33 @@ class DeepSeekAcceptanceTest {
         }
     }
 
-    // 验证应用鉴权、HTTP 派发、事务计费、幂等、追踪、核验、审批及流水，最后清理专用库。
+    // 在上海午夜两侧插入独立核算样本，验证精确汇总覆盖全部分页且不包含 Mock。
+    private void verifyAggregationAcrossPages() {
+        String app = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO application (id, name) VALUES (?, ?)", app, "汇总样例");
+        jdbc.update("""
+                INSERT INTO gateway_call (request_id, app_id, idempotency_key, route_code, request_fingerprint,
+                    pricing_version, pricing_mode, reserved_points, charged_points, input_tokens, output_tokens,
+                    provider_request_id, status, reserve_ledger_id, created_at, updated_at, provider_type, model_name)
+                WITH RECURSIVE sample(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM sample WHERE n < 1000)
+                SELECT UUID(), ?, n, 'summary', 'digest', 'v1', 'TOKEN', 500, 291, 129, 81, UUID(), 'SETTLED',
+                    UUID(), '2026-12-22 15:59:59', '2026-12-22 16:00:01', 'deepseek', 'deepseek-flash' FROM sample
+                """, app);
+        jdbc.update("""
+                INSERT INTO model_cost (request_id, cache_hit, cache_miss, amount)
+                SELECT request_id, 0, 129, 0.000453 FROM gateway_call WHERE app_id = ?
+                """, app);
+        LocalDate day = LocalDate.of(2026, 12, 22);
+        var report = costs.report(day, app, null, 2);
+        assertThat(report.records()).hasSize(report.pageSize());
+        assertThat(report.summary().estimated()).isEqualTo(1000);
+        assertThat(new BigDecimal(report.summary().estimatedCny())).isEqualByComparingTo("0.453");
+        assertThat(costs.report(day.plusDays(1), app, null, 1).summary().total()).isZero();
+        jdbc.update("UPDATE gateway_call SET provider_type='mock' WHERE app_id=? AND idempotency_key='1'", app);
+        assertThat(costs.report(day, app, null, 1).summary().total()).isEqualTo(999);
+    }
+
+    // 验证应用鉴权、HTTP 派发、事务计费、幂等、追踪、成本快照、核验、审批及流水，最后清理专用库。
     @Test
     void settlesOrReviewsWithoutDuplicateDispatch() throws Exception {
         try {
@@ -124,6 +158,11 @@ class DeepSeekAcceptanceTest {
             assertThat(usage.upstreamModel()).isEqualTo("deepseek-flash");
             assertThat(usage.latencyMs()).isNotNegative();
             assertThat(usage.call().result()).isNull();
+            assertThat(usage.cost().cacheHit()).isEqualTo(8);
+            assertThat(usage.cost().cacheMiss()).isEqualTo(32);
+            assertThat(usage.cost().priceVersion()).isEqualTo(LocalDate.of(2026, 12, 21));
+            assertThat(new BigDecimal(usage.cost().estimatedCny())).isEqualByComparingTo("0.00005216");
+            assertThat(costs.prices()).hasSize(2);
             assertThat(calls.submit(app, "classify", "second", new ParametersDTO("发票", null)).chargedPoints()).isEqualTo("5");
             assertThat(calls.submit(app, "summary", "reject", new ParametersDTO("reject-me", 90)).status())
                     .isEqualTo(CallVO.Status.RELEASED);
@@ -135,6 +174,8 @@ class DeepSeekAcceptanceTest {
             calls.recover(call);
             assertThat(calls.submit(app, "summary", "manual", pending)).isEqualTo(manual);
             assertThat(HITS.get()).isEqualTo(4);
+            LocalDate pendingDay = call.createdAt().atZone(QuotaConstants.BOOKING_ZONE).toLocalDate();
+            assertThat(costs.report(pendingDay, app.id(), null, 1).summary().pending()).isEqualTo(1);
             var diff = reconciliation.scan(null).getFirst();
             assertThat(diff.actual()).isEqualTo("DEEPSEEK_PENDING_REVIEW");
             var confirm = new ActionDTO(ActionDTO.ActionType.CONFIRM_USAGE, "confirm", "核实", 10L, 5L);
@@ -160,6 +201,15 @@ class DeepSeekAcceptanceTest {
             assertThat(calls.find(app, over.requestId()).chargedPoints()).isEqualTo(over.reservedPoints());
             assertThat(quota.balance().held()).isEqualTo("0");
             assertThat(HITS.get()).isEqualTo(6);
+            LocalDate day = usage.calledAt().atZone(QuotaConstants.BOOKING_ZONE).toLocalDate();
+            var daily = costs.report(day, app.id(), DeepSeekConstants.DEFAULT_MODEL, 1);
+            assertThat(daily.records()).hasSize(6);
+            assertThat(daily.summary().estimated()).isEqualTo(2);
+            assertThat(daily.summary().missing()).isEqualTo(2);
+            assertThat(new BigDecimal(daily.summary().estimatedCny())).isEqualByComparingTo("0.00010432");
+            assertThat(costs.report(day, app.id(), "deepseek-v4-pro", 1).summary().estimatedCny()).isNull();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM model_cost", Integer.class)).isEqualTo(6);
+            verifyAggregationAcrossPages();
         } finally {
             assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DATABASE);
             jdbc.execute("DROP DATABASE " + DATABASE);

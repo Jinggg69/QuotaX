@@ -1,0 +1,134 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api, errorMessage } from './api'
+import { formatShanghaiTime, shanghaiToday } from './billing'
+import { decimal, fetchCosts, fetchPrices, type CostReport, type ModelPrice } from './cost'
+import CostAmount from './CostAmount.vue'
+import ModelPrices from './ModelPrices.vue'
+import { formatPoints } from './quota'
+
+const tab = ref<'report' | 'prices'>('report')
+const filters = reactive({ date: shanghaiToday(), appId: '', modelName: '' })
+const applied = ref({ ...filters })
+const apps = ref<{ id: string; name: string }[]>([])
+const appNames = computed(() => new Map(apps.value.map(app => [app.id, app.name])))
+const prices = ref<ModelPrice[]>([])
+const models = computed(() => [...new Set(prices.value.map(p => p.modelName))])
+const page = ref(1)
+const report = ref<CostReport>()
+const summary = computed(() => report.value?.summary)
+const loading = ref(false)
+const error = ref('')
+const optionsError = ref('')
+const priceError = ref('')
+
+// 每次查询冻结筛选条件，翻页继续使用上次提交的条件。
+async function load(pageNumber?: number) {
+  if (pageNumber === undefined) applied.value = { ...filters }
+  loading.value = true
+  error.value = ''
+  try {
+    report.value = await fetchCosts(applied.value, pageNumber ?? 1)
+    page.value = pageNumber ?? 1
+  } catch (failure) {
+    report.value = undefined
+    error.value = errorMessage(failure)
+  } finally { loading.value = false }
+}
+
+// 发布后刷新价格版本与模型筛选项。
+async function loadPrices() {
+  priceError.value = ''
+  try { prices.value = await fetchPrices() }
+  catch (failure) { priceError.value = errorMessage(failure) }
+}
+
+// 分别加载成本、报价和应用，应用列表不可用时仍可查当日汇总。
+onMounted(async () => {
+  void load()
+  void loadPrices()
+  try { apps.value = await api<{ id: string; name: string }[]>('/apps') }
+  catch (failure) { optionsError.value = errorMessage(failure) }
+})
+</script>
+
+<template>
+  <header class="page-title"><h1>模型成本</h1></header>
+  <nav class="tab-bar" aria-label="模型成本视图">
+    <button class="tab-btn" :aria-pressed="tab === 'report'" @click="tab = 'report'">每日成本</button>
+    <button class="tab-btn" :aria-pressed="tab === 'prices'" @click="tab = 'prices'">价格版本</button>
+  </nav>
+  <p v-if="priceError" class="error" role="alert">价格加载失败。{{ priceError }} <button class="quiet" @click="loadPrices">重试</button></p>
+  <section v-if="tab === 'report'" class="panel">
+    <p v-if="optionsError" class="error">应用选项加载失败。{{ optionsError }}</p>
+    <form class="usage-filters" @submit.prevent="load()">
+      <label>调用日期（上海）<input v-model="filters.date" type="date" required :disabled="loading"></label>
+      <label>应用
+        <select v-model="filters.appId" :disabled="loading">
+          <option value="">全部应用</option>
+          <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
+        </select>
+      </label>
+      <label>请求模型
+        <select v-model="filters.modelName" :disabled="loading">
+          <option value="">全部模型</option>
+          <option v-for="model in models" :key="model">{{ model }}</option>
+        </select>
+      </label>
+      <div class="ledger-actions"><button :disabled="loading">查询成本</button></div>
+    </form>
+    <div aria-live="polite">
+      <p v-if="loading" class="muted">正在查询成本…</p>
+      <p v-else-if="error" class="error" role="alert">{{ error }}</p>
+      <template v-else-if="report && summary">
+        <div class="cost-total">
+          <div>DeepSeek 估算费用（元）<strong>{{ decimal(summary.estimatedCny) }}</strong></div>
+          <div class="coverage">
+            <p>{{ applied.date }} · {{ appNames.get(applied.appId) || applied.appId || '全部应用' }} · {{ applied.modelName || '全部模型' }}</p>
+            <p>共 {{ summary.total }} 笔　已估算 {{ summary.estimated }}　依据不足 {{ summary.missing }}　待核验 {{ summary.pending }}</p>
+          </div>
+        </div>
+        <p class="muted field-hint">仅汇总已结算且计量完整的调用。金额按供应商单价估算，最终费用以 DeepSeek 账单为准。</p>
+        <p v-if="!summary.total" class="empty muted">当天没有匹配的 DeepSeek 调用。可更换日期或应用，本地模拟调用不计入成本。</p>
+        <template v-else>
+          <div class="table-wrap cost-table" tabindex="0" role="region" aria-label="模型成本明细">
+            <table>
+              <thead><tr>
+                <th>发起时间 / 请求号</th><th>应用 / 模型</th><th>输入 / 输出（Token）</th>
+                <th>缓存命中 / 未命中</th><th>实扣（点）</th><th>估算费用（元）</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="row in report.records" :key="row.requestId">
+                  <td class="ledger-reference">{{ formatShanghaiTime(row.calledAt) }}<code>{{ row.requestId }}</code></td>
+                  <td class="ledger-reference">{{ appNames.get(row.appId) || row.appId }}<p class="muted">{{ row.upstreamModel || row.modelName }}</p></td>
+                  <td>{{ row.inputTokens ?? '—' }} / {{ row.outputTokens ?? '—' }}</td>
+                  <td>{{ row.cacheHit ?? '—' }} / {{ row.cacheMiss ?? '—' }}</td>
+                  <td>{{ row.chargedPoints === null ? '—' : formatPoints(row.chargedPoints) }}</td>
+                  <td><CostAmount :cost="row" /></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="summary.total > report.pageSize" class="pager">
+            <button class="quiet" :disabled="page === 1" @click="load(page - 1)">上一页</button>
+            第 {{ page }} / {{ Math.ceil(summary.total / report.pageSize) }} 页
+            <button class="quiet" :disabled="page * report.pageSize >= summary.total" @click="load(page + 1)">下一页</button>
+          </div>
+        </template>
+      </template>
+    </div>
+  </section>
+  <ModelPrices v-else :prices="prices" :models="models" @published="loadPrices" />
+</template>
+
+<style scoped>
+.cost-total { display: flex; gap: 1rem 3rem; align-items: center; flex-wrap: wrap; margin: 1.65rem 0 .65rem; padding: 1rem 0; border-block: 1px solid var(--line); font-size: .88rem; color: var(--muted); }
+.cost-total strong { display: block; margin-top: .35rem; font: 600 clamp(1.3rem, 3vw, 1.85rem) var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.coverage { overflow-wrap: anywhere; }
+.coverage p + p { color: var(--text); margin-top: .45rem; }
+.empty { margin: 2rem 0; }
+.cost-table { margin-top: 1.25rem; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.cost-table code { display: block; margin-top: .3rem; color: var(--muted); }
+.cost-table td { vertical-align: top; padding-block: .9rem; }
+.pager { display: flex; align-items: center; gap: 1rem; justify-content: end; margin-top: 1rem; font-size: .85rem; }
+</style>

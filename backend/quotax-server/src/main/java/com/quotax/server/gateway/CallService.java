@@ -31,6 +31,7 @@ import com.quotax.server.provider.ProviderTimeoutException;
 import com.quotax.server.quota.QuotaService;
 import com.quotax.server.ratelimit.CallRateLimiter;
 import com.quotax.server.ratelimit.RateLimitException;
+import com.quotax.server.cost.ModelCostService;
 import com.quotax.server.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,13 +53,15 @@ public class CallService {
     private final TransactionTemplate transactionTemplate;
     private final ApplicationEventPublisher eventPublisher;
     private final long recoveryIntervalSeconds;
+    private final ModelCostService costs;
     private final Clock clock;
     private final CallRateLimiter rateLimiter;
 
-    // 注入调用依赖、应用限流器及计算恢复期限的统一时钟。
+    // 注入调用依赖、成本估算、应用限流器及计算恢复期限的统一时钟。
     public CallService(CallMapper mapper, PricingPolicy pricingPolicy, QuotaService quotaService,
                        ProviderGateway providerGateway, TransactionTemplate transactionTemplate,
                        ApplicationEventPublisher eventPublisher, Clock clock, CallRateLimiter rateLimiter,
+                       ModelCostService costs,
                        @Value("${quotax.recovery.interval-seconds:" + GatewayConstants.RECOVERY_INTERVAL_SECONDS + "}")
                        long recoveryIntervalSeconds) {
         this.mapper = mapper;
@@ -68,6 +71,7 @@ public class CallService {
         this.transactionTemplate = transactionTemplate;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
+        this.costs = costs;
         this.rateLimiter = rateLimiter;
         this.recoveryIntervalSeconds = recoveryIntervalSeconds;
     }
@@ -146,7 +150,7 @@ public class CallService {
         return toVO(call);
     }
 
-    // 在终态事务中保存上游追踪信息并处理回执，不可查询的异常调用直接转人工。
+    // 在终态事务中保存上游追踪与成本快照并处理回执，不可查询的异常调用直接转人工。
     public CallVO applyReceipt(String requestId, ProviderResultDTO providerResult) {
         return Objects.requireNonNull(transactionTemplate.execute(status -> {
             QuotaAccountEntity account = quotaService.lockSharedAccount();
@@ -179,6 +183,7 @@ public class CallService {
 
             if (providerResult.trace() != null) {
                 mapper.saveTrace(requestId, providerResult.trace());
+                costs.record(call, providerResult);
             }
             if (receipt.outcome() == ReceiptDTO.Outcome.PROCESSING) {
                 String reason = hasText(providerResult.reason()) ? providerResult.reason() : "上游仍在处理中，待核验";

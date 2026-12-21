@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -139,13 +140,18 @@ final class DeepSeekProviderGateway implements ProviderGateway, AutoCloseable {
                 null, reason, trace(start, body));
     }
 
-    // 仅记录受限长度的供应商标识、结束原因和耗时，不保存原始报文。
+    // 保留脱敏标识、缓存明细与可存入 MySQL 时间戳的上游生成时间。
     private static ProviderTraceDTO trace(long start, DeepSeekResponseVO body) {
         String finish = body != null && body.choices() != null && !body.choices().isEmpty()
                 && body.choices().getFirst() != null ? body.choices().getFirst().finishReason() : null;
+        var usage = body == null ? null : body.usage();
+        Long created = body == null ? null : DeepSeekProtocol.optionalCount(body.created());
         return new ProviderTraceDTO(body == null ? null : identifier(body.id()),
                 body == null ? null : identifier(body.model()), identifier(finish),
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
+                usage == null ? null : DeepSeekProtocol.optionalCount(usage.cacheHit()),
+                usage == null ? null : DeepSeekProtocol.optionalCount(usage.cacheMiss()),
+                created != null && created > 0 && created <= Integer.MAX_VALUE ? Instant.ofEpochSecond(created) : null);
     }
 
     // 限制外部标识的长度和字符范围。

@@ -89,6 +89,16 @@ class DeepSeekProtocolTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    // 缓存字段的异常与内部点数结算隔离。
+    @ParameterizedTest
+    @ValueSource(strings = {"20.5", "\"20\"", "null", "-1", "9223372036854775808", "true", "{}"})
+    void ignoresInvalidCache(String value) throws IOException {
+        var response = DeepSeekProtocol.parse(RESPONSE.replace(":20}", ":" + value + "}").getBytes(StandardCharsets.UTF_8));
+        assertThat(DeepSeekProtocol.optionalCount(response.usage().cacheHit())).isNull();
+        var result = DeepSeekProtocol.toResult("local", ROUTE_SUMMARY, response);
+        assertThat(pricing.calculateCharge(pricing.current(ROUTE_SUMMARY), result.receipt())).isEqualTo(140);
+    }
+
     // 禁止将小数和字符串静默转换成可扣费的整数用量。
     @ParameterizedTest
     @ValueSource(strings = {"80.5", "\"80\""})

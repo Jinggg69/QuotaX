@@ -1,6 +1,7 @@
 package com.quotax.common;
 
 public final class ApiErrorCodes {
+    public static final String MODEL_PRICE_CONFLICT = "MODEL_PRICE_CONFLICT";
     public static final String APP_NOT_FOUND = "APP_NOT_FOUND";
     public static final String KEY_NOT_FOUND = "KEY_NOT_FOUND";
     public static final String QUOTA_ACCOUNT_NOT_FOUND = "QUOTA_ACCOUNT_NOT_FOUND";
