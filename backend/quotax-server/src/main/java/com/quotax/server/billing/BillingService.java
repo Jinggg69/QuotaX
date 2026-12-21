@@ -52,14 +52,15 @@ public class BillingService {
         this.enabled = enabled;
     }
 
-    // 按应用、调用发起日（上海时间）和调用状态查询用量，不返回业务结果正文。
+    // 按应用、上海发起日及状态查询用量和上游追踪信息，排除业务正文。
     public List<UsageVO> usage(String appId, LocalDate date, CallVO.Status status) {
         Instant from = date == null ? null : date.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant();
         Instant to = date == null ? null : date.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant();
         String app = appId == null || appId.isBlank() ? null : appId;
         return callService.findUsage(app, from, to, status, BillingConstants.USAGE_MAX_ROWS).stream()
                 .map(call -> new UsageVO(call.appId(), call.routeCode(), call.createdAt(),
-                        CallService.toCallVO(call, false)))
+                        CallService.toCallVO(call, false), call.providerType(), call.modelName(),
+                        call.upstreamResponseId(), call.upstreamModel(), call.finishReason(), call.latencyMs()))
                 .toList();
     }
 

@@ -3,6 +3,7 @@ package com.quotax.server.gateway;
 import java.time.Instant;
 import java.util.List;
 
+import com.quotax.pojo.dto.ProviderTraceDTO;
 import com.quotax.pojo.entity.GatewayCallEntity;
 import com.quotax.pojo.entity.ProviderReceiptEntity;
 import org.apache.ibatis.annotations.Insert;
@@ -25,7 +26,9 @@ interface CallMapper {
             status, reserve_ledger_id AS reserveLedgerId, settlement_ledger_id AS settlementLedgerId,
             result_text AS resultText, reason,
             created_at AS createdAt, updated_at AS updatedAt,
-            next_check_at AS nextCheckAt, settled_at AS settledAt
+            next_check_at AS nextCheckAt, settled_at AS settledAt,
+            provider_type AS providerType, model_name AS modelName, upstream_response_id AS upstreamResponseId,
+            upstream_model AS upstreamModel, finish_reason AS finishReason, latency_ms AS latencyMs
             """;
 
     String RECEIPT_COLUMNS = """
@@ -74,7 +77,7 @@ interface CallMapper {
                 pricing_version, pricing_mode, fixed_points, points_per_input_token, points_per_output_token,
                 reserved_points, charged_points, calculated_points, input_tokens, output_tokens,
                 provider_request_id, status, reserve_ledger_id, settlement_ledger_id, result_text, reason,
-                created_at, updated_at, next_check_at, settled_at
+                created_at, updated_at, next_check_at, settled_at, provider_type, model_name
             ) VALUES (
                 #{requestId}, #{appId}, #{idempotencyKey}, #{routeCode}, #{requestFingerprint},
                 #{pricingVersion}, #{pricingMode}, #{fixedPoints}, #{pointsPerInputToken}, #{pointsPerOutputToken},
@@ -82,10 +85,20 @@ interface CallMapper {
                 #{inputTokens,jdbcType=BIGINT}, #{outputTokens,jdbcType=BIGINT},
                 #{providerRequestId}, #{status}, #{reserveLedgerId}, #{settlementLedgerId,jdbcType=CHAR},
                 #{resultText,jdbcType=LONGVARCHAR}, #{reason,jdbcType=VARCHAR},
-                #{createdAt}, #{updatedAt}, #{nextCheckAt,jdbcType=TIMESTAMP}, #{settledAt,jdbcType=TIMESTAMP}
+                #{createdAt}, #{updatedAt}, #{nextCheckAt,jdbcType=TIMESTAMP}, #{settledAt,jdbcType=TIMESTAMP},
+                #{providerType}, #{modelName,jdbcType=VARCHAR}
             )
             """)
     void insertCall(GatewayCallEntity call);
+
+    // 记录外部响应编号和耗时，保留预占时的本地派发编号及模型快照。
+    @Update("""
+            UPDATE gateway_call
+            SET upstream_response_id = #{trace.responseId}, upstream_model = #{trace.model},
+                finish_reason = #{trace.finishReason}, latency_ms = #{trace.latencyMs}
+            WHERE request_id = #{requestId}
+            """)
+    void saveTrace(@Param("requestId") String requestId, @Param("trace") ProviderTraceDTO trace);
 
     // 通过状态条件 CAS 抢占调用派发权，将状态从预占推进至处理中。
     @Update("""

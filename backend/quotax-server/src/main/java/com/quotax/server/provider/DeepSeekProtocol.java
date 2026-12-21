@@ -13,6 +13,7 @@ import com.quotax.common.DeepSeekConstants;
 import com.quotax.common.GatewayConstants;
 import com.quotax.pojo.dto.DeepSeekMessageDTO;
 import com.quotax.pojo.dto.DeepSeekRequestDTO;
+import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
 import com.quotax.pojo.dto.ValidatedCallDTO;
@@ -34,15 +35,20 @@ final class DeepSeekProtocol {
 
     // 使用已校验的业务参数构建非流式请求，分类输出上限由服务端控制。
     static DeepSeekRequestDTO request(String model, ValidatedCallDTO call) {
-        String prompt = switch (call.routeCode()) {
+        return request(model, call.routeCode(), new ParametersDTO(call.normalizedText(), call.maxOutputTokens()));
+    }
+
+    // 预占估算和实际派发共用同一份提示词和输出限制。
+    static DeepSeekRequestDTO request(String model, String route, ParametersDTO parameters) {
+        String prompt = switch (route) {
             case GatewayConstants.ROUTE_SUMMARY -> DeepSeekConstants.SUMMARY_PROMPT;
             case GatewayConstants.ROUTE_CLASSIFY -> DeepSeekConstants.CLASSIFY_PROMPT;
             default -> throw new IllegalArgumentException("不支持的模型路由");
         };
-        int limit = GatewayConstants.ROUTE_CLASSIFY.equals(call.routeCode())
-                ? DeepSeekConstants.CLASSIFY_OUTPUT_LIMIT : call.maxOutputTokens();
+        int limit = GatewayConstants.ROUTE_CLASSIFY.equals(route)
+                ? DeepSeekConstants.CLASSIFY_OUTPUT_LIMIT : parameters.maxOutputTokens();
         return new DeepSeekRequestDTO(model, List.of(new DeepSeekMessageDTO("system", prompt),
-                new DeepSeekMessageDTO("user", call.normalizedText())), limit, Map.of("type", "disabled"), false);
+                new DeepSeekMessageDTO("user", parameters.text())), limit, Map.of("type", "disabled"), false);
     }
 
     // 按完整消息正文的 UTF-8 字节数加格式余量估算输入，不能作为实际扣费凭证。
@@ -68,8 +74,8 @@ final class DeepSeekProtocol {
             throw new IllegalArgumentException("模型回复未正常完成或正文为空");
         }
         DeepSeekUsageVO usage = response.usage();
-        if (usage == null || usage.promptTokens() == null || usage.promptTokens() < 0
-                || usage.completionTokens() == null || usage.completionTokens() < 0
+        if (usage == null || usage.promptTokens() == null || usage.promptTokens() <= 0
+                || usage.completionTokens() == null || usage.completionTokens() <= 0
                 || usage.totalTokens() == null || usage.totalTokens() < usage.promptTokens()
                 || usage.totalTokens() - usage.promptTokens() != usage.completionTokens()) {
             throw new IllegalArgumentException("模型回执用量缺失或不一致");

@@ -174,7 +174,9 @@ interface ReconciliationMapper {
             SELECT c.request_id AS requestId,
                    c.provider_request_id AS providerRequestId,
                    c.reserve_ledger_id AS reserveLedgerId,
-                   c.status AS status
+                   c.status AS status,
+                   c.provider_type AS providerType,
+                   c.upstream_response_id AS upstreamResponseId
             FROM gateway_call c
             WHERE c.status = 'PENDING_REVIEW'
               AND NOT (c.calculated_points IS NOT NULL AND c.calculated_points > c.reserved_points)

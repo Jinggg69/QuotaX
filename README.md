@@ -134,9 +134,9 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 
 ## 本地开发
 
-首版使用模拟上游，摘要和分类均可在本地运行。RocketMQ 事件投递留待后续迭代。模拟上游的待查询回执保存在进程内，演示超时恢复期间请保持后端运行。
+默认使用 Mock，摘要和分类均可在本地模拟。模拟回执保存在进程内，演示超时恢复期间请保持后端运行。切换上游前请处理完未决的模拟回执。
 
-准备接入 DeepSeek 时，可在仓库根目录用 PowerShell 7.1+ 执行 `./scripts/check-deepseek.ps1`，离线验证报文、计价和演示隔离。加 `-CheckAccount` 可单独查询模型列表和余额可用性。两种检查都不会提交推理请求，后端仍使用 Mock。详见[DeepSeek 接入准备](docs/deepseek-preparation.md)。
+要使用 DeepSeek，在准备好 MySQL 后用 Windows PowerShell 5.1 或 PowerShell 7 执行 `.\scripts\start-deepseek.ps1` 启动后端，前端按下文单独启动。也可在 Compose 的 `.env` 中设置 `QUOTAX_PROVIDER_TYPE=deepseek` 和 `DEEPSEEK_API_KEY`。重启后重新登录管理台，进入「AI 调用」，使用 QuotaX 应用 Key 进行摘要或分类。所有新业务调用都会将正文发送至 DeepSeek 并可能产生费用。详见[DeepSeek 配置和验收](docs/deepseek-preparation.md)。
 
 Compose 默认启用限流。单独启动后端时默认关闭，设置 `QUOTAX_RATE_LIMIT_ENABLED=true` 即可启用，默认连接本机 Redis 的 6379 端口。所有后端实例需连接同一 Redis 库，可通过 `SPRING_DATA_REDIS_HOST`、`SPRING_DATA_REDIS_PORT` 和 `SPRING_DATA_REDIS_PASSWORD` 配置。使用 `QUOTAX_RATE_LIMIT_CAPACITY` 和 `QUOTAX_RATE_LIMIT_REFILL_INTERVAL_MS` 调整桶容量和补充间隔。
 

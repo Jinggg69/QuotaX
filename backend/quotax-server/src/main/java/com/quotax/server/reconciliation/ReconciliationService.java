@@ -9,7 +9,6 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -26,7 +25,6 @@ import com.quotax.pojo.dto.CallLedgerCheckDTO;
 import com.quotax.pojo.dto.CapSettlementDTO;
 import com.quotax.pojo.dto.OverCapCallDTO;
 import com.quotax.pojo.dto.OverdueCallDTO;
-import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ReceiptCallCheckDTO;
 import com.quotax.pojo.dto.StatementAuditDTO;
 import com.quotax.pojo.dto.TerminalConflictEventDTO;
@@ -36,7 +34,6 @@ import com.quotax.pojo.entity.ReconciliationDiffEntity;
 import com.quotax.pojo.vo.DifferenceVO;
 import com.quotax.server.billing.BillingService;
 import com.quotax.server.gateway.CallService;
-import com.quotax.server.provider.ProviderGateway;
 import com.quotax.server.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,21 +55,19 @@ public class ReconciliationService {
     private final ReconciliationMapper mapper;
     private final CallService callService;
     private final BillingService billingService;
-    private final ProviderGateway providerGateway;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final boolean enabled;
 
-    // 注入对账持久化、网关、账单、上游适配器、事务模板、序列化器、时钟与定时开关。
+    // 注入对账持久化、网关、账单、事务模板、序列化器、时钟与定时开关。
     public ReconciliationService(ReconciliationMapper mapper, CallService callService,
-                                 BillingService billingService, ProviderGateway providerGateway,
+                                 BillingService billingService,
                                  TransactionTemplate transactionTemplate, ObjectMapper objectMapper,
                                  Clock clock, @Value("${quotax.reconciliation.enabled:true}") boolean enabled) {
         this.mapper = mapper;
         this.callService = callService;
         this.billingService = billingService;
-        this.providerGateway = providerGateway;
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
         this.clock = clock;
@@ -104,13 +99,19 @@ public class ReconciliationService {
         return differences(null);
     }
 
-    // 处理运营人员提交的对账差异动作（复核、按上限结算或重建草稿），按操作号幂等并留存审计记录。
+    // 处理复核、用量确认、按上限结算或重建草稿，按操作号幂等并留存审计记录。
     public DifferenceVO act(String operator, String id, ActionDTO action) {
         String operationId = action.operationId().strip();
         String reason = action.reason().strip();
         ReconciliationDiffEntity diff = mapper.findDiffById(id);
         if (diff == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.RECON_DIFF_NOT_FOUND, "未找到该对账差异记录");
+        }
+        if (action.type() == ActionDTO.ActionType.CONFIRM_USAGE || action.type() == ActionDTO.ActionType.CONFIRM_FREE) {
+            return confirmDeepSeek(operator, diff, action, operationId, reason);
+        }
+        if (action.inputTokens() != null || action.outputTokens() != null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "该动作不接受用量参数");
         }
         ReconciliationActionEntity existing = mapper.findActionByOperationId(id, operationId);
         if (existing != null) {
@@ -121,7 +122,57 @@ public class ReconciliationService {
             case APPROVE_CAP -> handleApproveCap(operator, diff, operationId, reason);
             case REBUILD_DRAFT -> handleRebuildDraft(operator, diff, operationId, reason);
             case RECHECK -> handleRecheck(operator, diff, operationId, reason);
+            default -> throw new IllegalArgumentException("不支持的对账操作");
         };
+    }
+
+    // 人工确认外部凭证、入账并关闭待办，超出预占的费用保留冻结并转入已有上限审批。
+    private DifferenceVO confirmDeepSeek(String operator, ReconciliationDiffEntity diff, ActionDTO action,
+                                         String operationId, String reason) {
+        boolean usage = action.type() == ActionDTO.ActionType.CONFIRM_USAGE;
+        if (usage && (action.inputTokens() == null || action.inputTokens() <= 0
+                || action.outputTokens() == null || action.outputTokens() < 0)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "输入量必须为正整数，输出量必须为非负整数");
+        }
+        if (!usage && (action.inputTokens() != null || action.outputTokens() != null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "确认未计费不能传用量");
+        }
+        if (!ReconciliationConstants.RULE_OVERDUE_PENDING_REVIEW.equals(diff.rule()) || diff.requestId() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.RECON_ACTION_NOT_ALLOWED, "仅限待核验调用");
+        }
+        try {
+            return Objects.requireNonNull(transactionTemplate.execute(status -> {
+                GatewayCallEntity call = callService.confirmDeepSeekInTx(diff.requestId(), action.inputTokens(), action.outputTokens());
+                ReconciliationDiffEntity locked = mapper.findDiffByIdForUpdate(diff.id());
+                if (locked == null || !ReconciliationConstants.STATUS_OPEN.equals(locked.status())) {
+                    throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.RECON_ACTION_NOT_ALLOWED, "待办已关闭");
+                }
+                Instant now = nowMicros();
+                String actionId = UUID.randomUUID().toString();
+                mapper.insertAction(new ReconciliationActionEntity(actionId, locked.id(), operationId, action.type().name(),
+                        operator, reason, locked.status(), ReconciliationConstants.STATUS_RESOLVED, call.calculatedPoints(),
+                        call.chargedPoints(), null, call.settlementLedgerId(), now));
+                var evidence = appendEvidence(parseEvidence(locked.evidenceIds()), actionId, call.settlementLedgerId());
+                mapper.resolveDiff(locked.id(), serializeEvidence(evidence), now, now);
+                if (call.calculatedPoints() > call.reservedPoints()) {
+                    String rule = ReconciliationConstants.RULE_OVER_CAP_CHARGE;
+                    upsertDiff(dedupKey(rule, call.requestId()), rule, call.requestId(), null,
+                            call.calculatedPoints().toString(), Long.toString(call.reservedPoints()), evidence, now);
+                }
+                return toVO(mapper.findDiffById(locked.id()));
+            }));
+        } catch (ApiException | DuplicateKeyException failure) {
+            ReconciliationActionEntity existing = mapper.findActionByOperationId(diff.id(), operationId);
+            if (existing == null) {
+                throw failure;
+            }
+            GatewayCallEntity saved = callService.findCallByRequestId(diff.requestId());
+            if (usage && (!Objects.equals(saved.inputTokens(), action.inputTokens())
+                    || !Objects.equals(saved.outputTokens(), action.outputTokens()))) {
+                throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.RECON_ACTION_CONFLICT, "同一操作号对应的用量不同");
+            }
+            return verifyExistingAction(existing, diff.id(), action.type(), reason);
+        }
     }
 
     // 监听网关发布的终态回执冲突事件，记录或刷新人工核查待办并保留原账务结果。
@@ -162,16 +213,19 @@ public class ReconciliationService {
         resolveMissingOpenDiffs(ReconciliationConstants.RULE_OVER_CAP_CHARGE, null, activeKeys, now);
     }
 
-    // 扫描超 24 小时仍待核验或已停止自动轮询的挂起调用并同步差异待办。
+    // 扫描超期或停止轮询的挂起调用，附带远端凭证并区分需要人工确认的 DeepSeek 调用。
     private void scanOverduePendingCalls(Instant now) {
         Instant overdueBefore = now.minus(GatewayConstants.OVERDUE_REVIEW_HOURS, ChronoUnit.HOURS);
         Set<String> activeKeys = new HashSet<>();
         for (OverdueCallDTO item : mapper.findOverduePendingCalls(overdueBefore)) {
             String key = dedupKey(ReconciliationConstants.RULE_OVERDUE_PENDING_REVIEW, item.requestId());
             activeKeys.add(key);
-            List<String> evidence = nonBlankList(item.requestId(), item.providerRequestId(), item.reserveLedgerId());
+            List<String> evidence = nonBlankList(item.requestId(), item.providerRequestId(), item.reserveLedgerId(),
+                    item.upstreamResponseId());
+            String actual = GatewayConstants.DEEPSEEK_PROVIDER.equals(item.providerType())
+                    ? "DEEPSEEK_PENDING_REVIEW" : item.status();
             upsertDiff(key, ReconciliationConstants.RULE_OVERDUE_PENDING_REVIEW, item.requestId(), null,
-                    "TERMINAL", item.status(), evidence, now);
+                    "TERMINAL", actual, evidence, now);
         }
         resolveMissingOpenDiffs(ReconciliationConstants.RULE_OVERDUE_PENDING_REVIEW, null, activeKeys, now);
     }
@@ -337,7 +391,7 @@ public class ReconciliationService {
         return toVO(after);
     }
 
-    // 对指定待处理差异执行复核：超期调用会重查上游回执，终态冲突由人工复核关闭，其余规则重跑对账。
+    // 超期调用按原供应商能力回查，终态冲突由人工复核关闭，其余规则重跑对账。
     private DifferenceVO handleRecheck(String operator, ReconciliationDiffEntity diff,
                                        String operationId, String reason) {
         if (!ReconciliationConstants.STATUS_OPEN.equals(diff.status())) {
@@ -351,8 +405,7 @@ public class ReconciliationService {
         if (ReconciliationConstants.RULE_OVERDUE_PENDING_REVIEW.equals(diff.rule()) && diff.requestId() != null) {
             GatewayCallEntity call = callService.findCallByRequestId(diff.requestId());
             if (call != null) {
-                Optional<ProviderResultDTO> result = providerGateway.findResult(call.providerRequestId());
-                callService.handleRecoveryLookup(call.requestId(), result);
+                callService.recover(call);
             }
         }
         scan(diff.bookDay());

@@ -33,6 +33,13 @@ mybatis-plus:
   global-config:
     banner: false
 quotax:
+  provider:
+    type: ${QUOTAX_PROVIDER_TYPE:mock}
+    deepseek:
+      api-key: ${DEEPSEEK_API_KEY:}
+      model: ${DEEPSEEK_MODEL:deepseek-flash}
+      connect-timeout: ${DEEPSEEK_CONNECT_TIMEOUT:5s}
+      request-timeout: ${DEEPSEEK_REQUEST_TIMEOUT:45s}
   rate-limit:
     enabled: ${QUOTAX_RATE_LIMIT_ENABLED:false}
     capacity: ${QUOTAX_RATE_LIMIT_CAPACITY:20}

@@ -27,5 +27,11 @@ public record GatewayCallEntity(
         Instant createdAt,
         Instant updatedAt,
         Instant nextCheckAt,
-        Instant settledAt
+        Instant settledAt,
+        String providerType,
+        String modelName,
+        String upstreamResponseId,
+        String upstreamModel,
+        String finishReason,
+        Long latencyMs
 ) {}

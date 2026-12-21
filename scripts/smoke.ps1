@@ -28,6 +28,8 @@ Invoke-RestMethod "$admin/session/login" -Method Post -WebSession $session -Head
     username = $(if ($env:QUOTAX_OPERATOR_USERNAME) { $env:QUOTAX_OPERATOR_USERNAME } else { 'Havertz' })
     password = $env:QUOTAX_OPERATOR_PASSWORD
 }
+$operator = Invoke-RestMethod "$admin/session" -WebSession $session
+if ($operator.providerType -ne 'mock') { throw 'Mock smoke tests cannot run against a live provider.' }
 $csrf = Invoke-RestMethod "$admin/session/csrf" -WebSession $session
 $headers[$csrf.headerName] = $csrf.token
 # 只共享登录 Cookie，避免 PowerShell 会话沿用此前写请求的 CSRF 请求头。

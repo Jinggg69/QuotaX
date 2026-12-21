@@ -30,6 +30,8 @@ const activeDiff = ref<Difference>()
 const activeActionType = ref<ReconActionType>()
 const pendingOperationId = ref('')
 const actionReason = ref('')
+const inputTokens = ref<number | ''>('')
+const outputTokens = ref<number | ''>('')
 const submitting = ref(false)
 const actionError = ref('')
 const actionNotice = ref('')
@@ -82,8 +84,10 @@ async function runScan() {
   }
 }
 
-// 打开指定差异的处理确认面板，并为该次操作重置表单与操作号。
+// 打开差异处理面板，重置上次用量、核验原因和操作号。
 function openAction(diff: Difference, type: ReconActionType) {
+  inputTokens.value = ''
+  outputTokens.value = ''
   activeDiff.value = diff
   activeActionType.value = type
   pendingOperationId.value = ''
@@ -101,7 +105,7 @@ function closeAction() {
   actionError.value = ''
 }
 
-// 提交差异处理动作，网络异常时保留原操作号以便幂等重试。
+// 仅在补录时提交用量，网络异常时保留原操作号以便幂等重试。
 async function submitAction() {
   if (!activeDiff.value || !activeActionType.value || submitting.value) return
   const reason = actionReason.value.trim()
@@ -120,7 +124,9 @@ async function submitAction() {
 
   submitting.value = true
   try {
-    const updated = await submitReconAction(diffId, { type, operationId: opId, reason })
+    const usage = type === 'CONFIRM_USAGE'
+      ? { inputTokens: Number(inputTokens.value), outputTokens: Number(outputTokens.value) } : {}
+    const updated = await submitReconAction(diffId, { type, operationId: opId, reason, ...usage })
     actionNotice.value = `已完成“${actionLabel(type)}”，当前状态：${diffStatusLabel(updated.status)}（操作号 ${opId}）。`
     closeAction()
     await loadDifferences()
@@ -224,6 +230,16 @@ onMounted(() => {
         差异编号 <code>{{ activeDiff.id }}</code> · 期望值 {{ formatMetricValue(activeDiff.expected) }} · 实际值 {{ formatMetricValue(activeDiff.actual) }}
       </p>
       <form class="grant-form sub-note" @submit.prevent="submitAction">
+        <template v-if="activeActionType === 'CONFIRM_USAGE'">
+          <label>输入 Token
+            <input v-model.number="inputTokens" type="number" required min="1" max="2147483647" step="1"
+              :readonly="!!pendingOperationId || submitting">
+          </label>
+          <label>输出 Token
+            <input v-model.number="outputTokens" type="number" required min="0" max="2147483647" step="1"
+              :readonly="!!pendingOperationId || submitting">
+          </label>
+        </template>
         <label>处理原因与核查结论
           <textarea
             v-model="actionReason"

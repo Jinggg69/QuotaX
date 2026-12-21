@@ -18,6 +18,12 @@ export interface CallRecord {
 export interface UsageRecord {
   appId: string
   routeCode: string
+  providerType: string
+  modelName: string | null
+  upstreamResponseId: string | null
+  upstreamModel: string | null
+  finishReason: string | null
+  latencyMs: number | null
   calledAt: string
   call: CallRecord
 }

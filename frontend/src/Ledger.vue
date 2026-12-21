@@ -236,7 +236,13 @@ onMounted(() => {
             <tr v-for="item in usageList" :key="item.call.requestId">
               <td class="ledger-reference"><code>{{ item.call.requestId }}</code></td>
               <td>{{ appName(item.appId) }}</td>
-              <td>{{ routeLabel(item.routeCode) }}</td>
+              <td>
+                {{ routeLabel(item.routeCode) }}
+                <div class="muted">{{ item.upstreamModel || item.modelName || '本地模拟' }}</div>
+                <div v-if="item.latencyMs != null" class="muted">
+                  {{ item.latencyMs }} ms{{ item.finishReason ? ' · ' + item.finishReason : '' }}
+                </div>
+              </td>
               <td><time :datetime="item.calledAt">{{ formatShanghaiTime(item.calledAt) }}</time></td>
               <td><span :class="callBadgeClass(item.call.status)">{{ callStatusLabel(item.call.status) }}</span></td>
               <td class="ledger-points">{{ formatTokens(item.call.inputTokens, item.call.outputTokens) }}</td>
@@ -246,6 +252,7 @@ onMounted(() => {
               </td>
               <td class="ledger-reference">
                 <code v-if="item.call.settlementLedgerId">{{ item.call.settlementLedgerId }}</code>
+                <span v-if="item.upstreamResponseId" class="muted">上游响应 <code>{{ item.upstreamResponseId }}</code></span>
                 <span v-if="item.call.reason" class="muted">{{ item.call.reason }}</span>
                 <span v-if="!item.call.settlementLedgerId && !item.call.reason" class="muted">—</span>
               </td>

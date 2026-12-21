@@ -4,6 +4,8 @@ import java.util.List;
 
 public final class DeepSeekConstants {
     public static final String DEFAULT_MODEL = "deepseek-flash";
+    public static final String CHAT_ENDPOINT = "https://api.deepseek.com/chat/completions";
+    public static final List<String> MODELS = List.of(DEFAULT_MODEL, "deepseek-v4-pro");
     public static final int CLASSIFY_OUTPUT_LIMIT = 32;
     public static final List<String> LABELS = List.of("SUPPORT_TICKET", "MEETING_NOTES", "BILLING", "GENERAL");
     public static final String SUMMARY_PROMPT = "请用简洁的中文概括用户文本，保留关键信息，只输出摘要。";

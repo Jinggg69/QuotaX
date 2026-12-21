@@ -1,7 +1,7 @@
 import { api, change } from './api'
 import { formatPoints } from './quota'
 
-export type ReconActionType = 'RECHECK' | 'APPROVE_CAP' | 'REBUILD_DRAFT'
+export type ReconActionType = 'RECHECK' | 'APPROVE_CAP' | 'REBUILD_DRAFT' | 'CONFIRM_USAGE' | 'CONFIRM_FREE'
 
 export interface Difference {
   id: string
@@ -16,6 +16,8 @@ export interface ReconActionInput {
   type: ReconActionType
   operationId: string
   reason: string
+  inputTokens?: number
+  outputTokens?: number
 }
 
 const ruleLabels = new Map([
@@ -35,6 +37,8 @@ const actionLabels = new Map<ReconActionType, string>([
   ['RECHECK', '复核'],
   ['APPROVE_CAP', '按上限结算'],
   ['REBUILD_DRAFT', '重建草稿'],
+  ['CONFIRM_USAGE', '补录用量'],
+  ['CONFIRM_FREE', '核实未计费'],
 ])
 
 // 按可选状态获取对账差异列表。
@@ -71,22 +75,32 @@ export function actionLabel(type: ReconActionType) {
   return actionLabels.get(type) ?? type
 }
 
-// 按差异的规则和状态返回允许执行的处理动作列表。
+// 仅对 DeepSeek 待核验记录提供人工补录与释放动作。
 export function availableActions(diff: Difference): ReconActionType[] {
   if (diff.status !== 'OPEN') return []
+  if (diff.rule === 'OVERDUE_PENDING_REVIEW' && diff.actual === 'DEEPSEEK_PENDING_REVIEW') {
+    return ['CONFIRM_USAGE', 'CONFIRM_FREE']
+  }
   if (diff.rule === 'OVER_CAP_CHARGE') return ['APPROVE_CAP', 'RECHECK']
   if (diff.rule === 'STATEMENT_LEDGER_MISMATCH') return ['REBUILD_DRAFT', 'RECHECK']
   return ['RECHECK']
 }
 
-// 将纯整数点数字段格式化为千分位点数文本，其余状态码原样展示。
+// 展示点数和人工核验状态。
 export function formatMetricValue(value: string) {
+  if (value === 'DEEPSEEK_PENDING_REVIEW') return 'DeepSeek 待核验'
   if (/^(0|[1-9][0-9]*)$/.test(value)) return `${formatPoints(value)} 点`
   return value
 }
 
-// 根据动作类型和差异内容生成提交前的业务影响说明。
+// 根据核验、结算或账单动作提示提交后的账务影响。
 export function actionDescription(type: ReconActionType, diff: Difference) {
+  if (type === 'CONFIRM_USAGE') {
+    return '请按供应商凭证填写用量并记录依据。系统按原价格入账，超出预占时转入上限审批。此操作不会重新生成正文。'
+  }
+  if (type === 'CONFIRM_FREE') {
+    return '仅在确认供应商未计费后提交，将全额释放本笔冻结额度。仅凭超时无法确认未计费。'
+  }
   if (type === 'APPROVE_CAP') {
     const validNums = /^(0|[1-9][0-9]*)$/.test(diff.expected) && /^(0|[1-9][0-9]*)$/.test(diff.actual)
     if (validNums) {

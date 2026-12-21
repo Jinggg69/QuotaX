@@ -1,6 +1,8 @@
 package com.quotax.common;
 
 public final class GatewayConstants {
+    public static final String MOCK_PROVIDER = "mock";
+    public static final String DEEPSEEK_PROVIDER = "deepseek";
     public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
     public static final int IDEMPOTENCY_KEY_MAX_LENGTH = 128;
 

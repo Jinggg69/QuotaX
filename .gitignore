@@ -6,6 +6,7 @@
 /docs/*
 !/docs/redis-rate-limit-development.md
 !/docs/deepseek-preparation.md
+!/docs/next-iteration.md
 .env
 .env.*
 !.env.example

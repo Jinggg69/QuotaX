@@ -1,4 +1,4 @@
-#requires -Version 7.1
+﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$CheckAccount)
 
@@ -12,8 +12,17 @@ function Get-DeepSeekAccountData {
     )
 
     try {
+        if ($PSVersionTable.PSVersion.Major -eq 5) {
+            # Windows PowerShell 5.1 未提供 -Token，仅在发送请求时构造认证头。
+            $auth = @{
+                UseBasicParsing = $true
+                Headers = @{ Authorization = 'Bearer ' + [System.Net.NetworkCredential]::new('', $Token).Password }
+            }
+        } else {
+            $auth = @{ Authentication = 'Bearer'; Token = $Token }
+        }
         Invoke-RestMethod -Uri "https://api.deepseek.com/$Path" -Method Get `
-            -Authentication Bearer -Token $Token -MaximumRedirection 0 -TimeoutSec 15 `
+            @auth -MaximumRedirection 0 -TimeoutSec 15 `
             -Verbose:$false -Debug:$false
     } catch {
         $status = [int]$_.Exception.Response.StatusCode
@@ -26,8 +35,8 @@ function Get-DeepSeekAccountData {
 if (-not $CheckAccount) {
     Push-Location (Join-Path $PSScriptRoot '../backend')
     try {
-        $wrapper = if ($IsWindows) { '.\mvnw.cmd' } else { './mvnw' }
-        & $wrapper -o '-Dtest=DeepSeekProtocolTest,ProviderDemoTest,DefaultPricingPolicyTest' `
+        $wrapper = if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) { '.\mvnw.cmd' } else { './mvnw' }
+        & $wrapper -o '-Dtest=DeepSeekProtocolTest,DeepSeekProviderGatewayTest,ProviderDemoTest,DefaultPricingPolicyTest' `
             '-Dsurefire.failIfNoSpecifiedTests=false' test
         if ($LASTEXITCODE -ne 0) {
             throw 'Offline checks failed. For an empty Maven cache, run the normal backend build first.'

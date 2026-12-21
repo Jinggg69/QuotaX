@@ -47,6 +47,7 @@ import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
 @SpringBootTest(properties = {
+        "quotax.provider.type=mock",
         "spring.datasource.username=quotax_test",
         "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
         "quotax.operator.password=acceptance-test-only",

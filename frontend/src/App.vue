@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { api, ApiError, change, errorMessage } from './api'
+import LiveCall from './LiveCall.vue'
 
 defineProps<{ sections: { path: string; title: string }[] }>()
 const operator = ref('')
+const liveModel = ref('')
 const username = ref('Havertz')
 const password = ref('')
 const busy = ref(true)
 const error = ref('')
 
-// 读取已登录运营人员的会话信息。
+// 读取登录会话和服务端实际启用的模型，区分演示与付费入口。
 async function session() {
-  operator.value = (await api<{ username: string }>('/session')).username
+  const current = await api<{ username: string; providerType: string; modelName: string | null }>('/session')
+  liveModel.value = current.providerType === 'deepseek' ? current.modelName ?? 'DeepSeek' : ''
+  operator.value = current.username
 }
 
 // 页面加载时恢复登录状态，并显示会话检查中发生的其他错误。
@@ -52,7 +56,9 @@ async function logout() {
     <aside class="sidebar">
       <RouterLink to="/" class="brand">Quota<span>X</span></RouterLink>
       <nav aria-label="管理台">
-        <RouterLink v-for="section in sections" :key="section.path" :to="section.path">{{ section.title }}</RouterLink>
+        <RouterLink v-for="section in sections" :key="section.path" :to="section.path">
+          {{ liveModel && section.path === '/demo' ? 'AI 调用' : section.title }}
+        </RouterLink>
       </nav>
       <div class="identity">
         <span>{{ operator }}</span>
@@ -61,7 +67,8 @@ async function logout() {
     </aside>
     <main class="main">
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <RouterView :key="$route.path" />
+      <LiveCall v-if="liveModel && $route.path === '/demo'" :model="liveModel" />
+      <RouterView v-else :key="$route.path" />
     </main>
   </div>
   <main v-else class="login">

@@ -13,14 +13,22 @@ import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
 import com.quotax.server.web.ApiException;
 import org.springframework.http.HttpStatus;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(name = "quotax.provider.type", havingValue = GatewayConstants.MOCK_PROVIDER, matchIfMissing = true)
 public class MockProviderGateway implements ProviderGateway {
     private static final int EXCERPT_MAX_CODE_POINTS = 40;
 
     private final Map<String, ProviderResultDTO> results = new ConcurrentHashMap<>();
     private final AtomicLong invocationCount = new AtomicLong();
+
+    // 标记本地模拟调用，便于切换供应商后识别历史记录。
+    @Override
+    public String providerType() {
+        return GatewayConstants.MOCK_PROVIDER;
+    }
 
     // 允许管理台使用本地模拟场景。
     @Override
