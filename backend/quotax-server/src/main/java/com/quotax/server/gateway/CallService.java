@@ -17,6 +17,7 @@ import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.QuotaMutationDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
+import com.quotax.pojo.dto.ReservationQuoteDTO;
 import com.quotax.pojo.dto.ReservationResultDTO;
 import com.quotax.pojo.dto.SnapshotDTO;
 import com.quotax.pojo.dto.TerminalConflictEventDTO;
@@ -24,6 +25,7 @@ import com.quotax.pojo.dto.ValidatedCallDTO;
 import com.quotax.pojo.entity.GatewayCallEntity;
 import com.quotax.pojo.entity.ProviderReceiptEntity;
 import com.quotax.pojo.entity.QuotaAccountEntity;
+import com.quotax.pojo.vo.CallEstimateVO;
 import com.quotax.pojo.vo.CallVO;
 import com.quotax.server.pricing.PricingPolicy;
 import com.quotax.server.provider.ProviderGateway;
@@ -74,6 +76,37 @@ public class CallService {
         this.costs = costs;
         this.rateLimiter = rateLimiter;
         this.recoveryIntervalSeconds = recoveryIntervalSeconds;
+    }
+
+    // 读取实时可用余额和供应商参考费用，不申请令牌、不锁账户、不创建调用记录。
+    public CallEstimateVO estimate(String route, ParametersDTO parameters) {
+        var quote = quote(pricingPolicy.validateAndNormalize(route, parameters));
+        var usage = quote.usage();
+        var balance = quotaService.balance();
+        long available = Long.parseLong(balance.available());
+        long shortfall = Math.max(0, quote.reservedPoints() - available);
+        String estimatedCny = GatewayConstants.DEEPSEEK_PROVIDER.equals(providerGateway.providerType())
+                ? costs.previewCny(providerGateway.modelName(), usage) : null;
+        return new CallEstimateVO(usage.inputTokens(), usage.maxOutputTokens(), Long.toString(quote.reservedPoints()),
+                balance.available(), Long.toString(shortfall), affordableLimit(quote, shortfall), estimatedCny);
+    }
+
+    // 试算和正式预占共用同一计价过程，每次都重新读取路由价格。
+    private ReservationQuoteDTO quote(ValidatedCallDTO call) {
+        SnapshotDTO price = pricingPolicy.current(call.routeCode());
+        var usage = providerGateway.estimateUsage(call);
+        long points = pricingPolicy.reserve(price, usage.inputTokens(), usage.maxOutputTokens());
+        return new ReservationQuoteDTO(price, usage, points);
+    }
+
+    // 按每个输出 Token 的点数向上取整需减少的数量，仅返回能覆盖缺口的正上限。
+    private static Long affordableLimit(ReservationQuoteDTO quote, long shortfall) {
+        var price = quote.price();
+        if (shortfall == 0 || price.mode() != SnapshotDTO.Mode.TOKEN || price.pointsPerOutputToken() <= 0) {
+            return null;
+        }
+        long limit = quote.usage().maxOutputTokens() - Math.ceilDiv(shortfall, price.pointsPerOutputToken());
+        return limit > 0 ? limit : null;
     }
 
     // 校验调用请求，预占额度并在事务提交后调用上游。
@@ -351,13 +384,13 @@ public class CallService {
         }));
     }
 
-    // 按上游消息估算用量，在短事务内校验幂等、预占并记录价格和供应商快照。
+    // 在短事务内重新计价、锁定账户并校验幂等，按实际可用额度预占并保存快照。
     private ReservationResultDTO reserveInTransaction(String appId, String idempotencyKey, ValidatedCallDTO validated) {
         try {
             return Objects.requireNonNull(transactionTemplate.execute(status -> {
-                SnapshotDTO snapshot = pricingPolicy.current(validated.routeCode());
-                long reservedPoints = pricingPolicy.reserve(
-                        snapshot, providerGateway.estimateInputTokens(validated), validated.outputLimit());
+                var quote = quote(validated);
+                SnapshotDTO snapshot = quote.price();
+                long reservedPoints = quote.reservedPoints();
 
                 QuotaAccountEntity account = quotaService.lockSharedAccount();
                 GatewayCallEntity existing = mapper.findByIdempotencyKeyForUpdate(appId, idempotencyKey);

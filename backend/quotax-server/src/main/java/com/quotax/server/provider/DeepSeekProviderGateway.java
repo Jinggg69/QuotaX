@@ -16,6 +16,7 @@ import java.util.concurrent.TimeoutException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.quotax.common.GatewayConstants;
 import com.quotax.pojo.dto.DemoCallDTO;
+import com.quotax.pojo.dto.EstimatedUsageDTO;
 import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ProviderTraceDTO;
@@ -55,11 +56,11 @@ final class DeepSeekProviderGateway implements ProviderGateway, AutoCloseable {
         return model;
     }
 
-    // 仅对按 Token 计费的摘要按完整消息估算输入。
+    // 从实际请求模板提取摘要和分类的输入估算及输出上限，分类仍按次预占。
     @Override
-    public long estimateInputTokens(ValidatedCallDTO call) {
-        return GatewayConstants.ROUTE_SUMMARY.equals(call.routeCode())
-                ? DeepSeekProtocol.estimateInputTokens(DeepSeekProtocol.request(model, call)) : 0;
+    public EstimatedUsageDTO estimateUsage(ValidatedCallDTO call) {
+        var request = DeepSeekProtocol.request(model, call);
+        return new EstimatedUsageDTO(DeepSeekProtocol.estimateInputTokens(request), request.maxTokens());
     }
 
     // 本地派发编号不能查询远端生成结果，禁止用再次生成代替回执查询。
@@ -119,13 +120,16 @@ final class DeepSeekProviderGateway implements ProviderGateway, AutoCloseable {
         }
     }
 
-    // 明确的请求拒绝按免费失败处理，服务端故障等不确定结果交由人工核验。
+    // 明确拒绝按免费失败处理，区分供应商账户问题与本地额度不足，其他故障交由人工核验。
     private static ProviderResultDTO rejected(String id, int status, long start) {
         HttpStatus code = HttpStatus.resolve(status);
         if (code == HttpStatus.BAD_REQUEST || code == HttpStatus.UNAUTHORIZED || code == HttpStatus.PAYMENT_REQUIRED
                 || code == HttpStatus.UNPROCESSABLE_ENTITY || code == HttpStatus.TOO_MANY_REQUESTS) {
+            String reason = code == HttpStatus.PAYMENT_REQUIRED
+                    ? "DeepSeek 拒绝请求（HTTP 402），请检查供应商账户余额。"
+                    : "DeepSeek 拒绝请求（HTTP " + status + "）";
             return new ProviderResultDTO(new ReceiptDTO(id, ReceiptDTO.Outcome.FREE_FAILURE, null, null),
-                    null, "DeepSeek 拒绝请求（HTTP " + status + "）", trace(start, null));
+                    null, reason, trace(start, null));
         }
         return pending(id, "DeepSeek 调用结果不明（HTTP " + status + "），需人工核验", start, null);
     }

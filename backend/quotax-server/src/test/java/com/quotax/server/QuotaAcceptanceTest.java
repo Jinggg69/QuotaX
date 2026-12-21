@@ -94,13 +94,18 @@ class QuotaAcceptanceTest {
         jdbc.execute("DROP DATABASE " + DATABASE);
     }
 
-    // AC-03 两笔各预占 80 点的请求同时进入，冻结成功的一笔并核对另一笔的拒绝原因。
+    // AC-03 两笔试算均通过后同时预占，验证事务内重新检查余额且只有一笔成功。
     @Test
     void concurrentReservationsCannotOverdraw() throws Exception {
+        var input = new ParametersDTO("0123456789", 35);
+        assertThat(calls.estimate(ROUTE_SUMMARY, input).reservedPoints()).isEqualTo("80");
+        assertThat(calls.estimate(ROUTE_SUMMARY, input).shortfallPoints()).isEqualTo("0");
+        assertThat(quota.balance()).isEqualTo(new BalanceVO("100", "0", "1"));
+        assertThat(provider.invocationCount()).isZero();
         var results = race(() -> {
             try {
                 var call = calls.submit(APP, ROUTE_SUMMARY, UUID.randomUUID().toString(),
-                        new ParametersDTO("0123456789", 35), Scenario.TIMEOUT_RECOVERY);
+                        input, Scenario.TIMEOUT_RECOVERY);
                 return call.status().name();
             } catch (ApiException exception) {
                 return exception.code();

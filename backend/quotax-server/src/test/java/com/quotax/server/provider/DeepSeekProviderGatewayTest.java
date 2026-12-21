@@ -94,7 +94,7 @@ class DeepSeekProviderGatewayTest {
         assertThat(hits.get()).isEqualTo(1);
     }
 
-    // 仅把已知请求拒绝映射为免费失败，其他异常不重试且不泄露错误正文。
+    // 明确拒绝释放冻结并提示供应商账户问题，其他异常不重试且不泄露正文。
     @ParameterizedTest
     @ValueSource(ints = {400, 401, 402, 422, 429, 500, 503, 200, 302})
     void handlesErrors(int status) {
@@ -103,6 +103,9 @@ class DeepSeekProviderGatewayTest {
         assertThat(result.receipt().outcome()).isEqualTo(status >= 400 && status < 500
                 ? ReceiptDTO.Outcome.FREE_FAILURE : ReceiptDTO.Outcome.PROCESSING);
         assertThat(result.reason()).doesNotContain("secret-error-detail", "local-test");
+        if (status == 402) {
+            assertThat(result.reason()).contains("DeepSeek", "供应商账户余额");
+        }
         assertThat(hits.get()).isEqualTo(1);
     }
 
@@ -134,7 +137,7 @@ class DeepSeekProviderGatewayTest {
         }
     }
 
-    // 缺省保持模拟模式，真实模式验证密钥、模型、超时配置及完整输入估算。
+    // 缺省保持模拟模式，真实模式验证配置及两种路由的完整消息用量估算。
     @Test
     void validatesConfiguration() {
         var runner = new ApplicationContextRunner()
@@ -152,7 +155,10 @@ class DeepSeekProviderGatewayTest {
             var provider = ctx.getBean(ProviderGateway.class);
             assertThat(provider.supportsDemoScenarios()).isFalse();
             var summary = new DefaultPricingPolicy().validateAndNormalize("summary", new ParametersDTO("摘要", 10));
-            assertThat(provider.estimateInputTokens(summary)).isGreaterThan(summary.inputUpperBound());
+            assertThat(provider.estimateUsage(summary).inputTokens()).isGreaterThan(summary.inputUpperBound());
+            var classify = new DefaultPricingPolicy().validateAndNormalize("classify", params);
+            assertThat(provider.estimateUsage(classify).inputTokens()).isGreaterThan(0);
+            assertThat(provider.estimateUsage(classify).maxOutputTokens()).isEqualTo(DeepSeekConstants.CLASSIFY_OUTPUT_LIMIT);
         });
     }
 }

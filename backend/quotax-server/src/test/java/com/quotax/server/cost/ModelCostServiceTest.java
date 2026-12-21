@@ -8,6 +8,7 @@ import java.time.ZonedDateTime;
 
 import com.quotax.common.DeepSeekConstants;
 import com.quotax.common.QuotaConstants;
+import com.quotax.pojo.dto.EstimatedUsageDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ProviderTraceDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
@@ -78,6 +79,24 @@ class ModelCostServiceTest {
         var snapshot = capture(64L, 65L, null);
         assertThat(snapshot.amount()).isNull();
         assertThat(snapshot.cacheHit()).isEqualTo(64L);
+    }
+
+    // 按试算时段及全未命中假设计算参考费用，价格不可用时返回空值。
+    @Test
+    void previewUsesCurrentRatesWithoutSaving() {
+        var day = LocalDate.of(2026, 12, 21);
+        var usage = new EstimatedUsageDTO(707, 200);
+        var off = new ModelCostService(mapper, Clock.fixed(Instant.parse("2026-12-21T00:59:59Z"), QuotaConstants.BOOKING_ZONE));
+        var peak = new ModelCostService(mapper, Clock.fixed(Instant.parse("2026-12-21T01:00:00Z"), QuotaConstants.BOOKING_ZONE));
+        assertThat(off.previewCny(MODEL, usage)).isNull();
+        when(mapper.activePrice(MODEL, day)).thenReturn(new ModelPriceEntity(MODEL, day,
+                new BigDecimal("0.02"), BigDecimal.ONE, BigDecimal.valueOf(4),
+                new BigDecimal("0.04"), BigDecimal.TWO, BigDecimal.valueOf(8), "测试价"));
+        assertThat(off.previewCny(MODEL, usage)).isEqualTo("0.001507");
+        assertThat(peak.previewCny(MODEL, usage)).isEqualTo("0.003014");
+        when(mapper.activePrice(MODEL, day)).thenThrow(new IllegalStateException());
+        assertThat(peak.previewCny(MODEL, usage)).isNull();
+        verify(mapper, never()).save(any());
     }
 
     // 验证工作日的高峰边界、节假日、周末和日历未覆盖的年份。

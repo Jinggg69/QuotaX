@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useCallEstimate } from './useCallEstimate'
 import { callStatusLabel, type CallRecord } from './billing'
 import { formatPoints } from './quota'
 import { errorMessage } from './api'
@@ -7,30 +8,42 @@ import { errorMessage } from './api'
 defineProps<{ model: string }>()
 const route = ref<'summary' | 'classify'>('summary')
 const content = ref('')
-const limit = ref(200)
+const limit = ref<number | ''>(200)
 const key = ref('')
 const busy = ref(false)
 const error = ref('')
 const receipt = ref<CallRecord>()
 const operation = ref('')
 
-// 只有显式新建请求才允许修改已提交的参数并重新计费。
+const { parameters, validation, estimate, estimating, estimateError, insufficient, refreshEstimate } =
+  useCallEstimate(route, content, limit, operation)
+const submitDisabled = computed(() =>
+  busy.value || (!operation.value && (!!validation.value || estimating.value || insufficient.value)),
+)
+
+// 使用整数计算试算后的可用点数，避免大额余额在浏览器中丢失精度。
+const remaining = computed(() => estimate.value
+  ? formatPoints(BigInt(estimate.value.availablePoints) - BigInt(estimate.value.reservedPoints))
+  : '—')
+
+// 修改参数时清除上一次提交的错误，保留已锁定请求的状态提示。
+watch([parameters, key], () => {
+  if (!operation.value) error.value = ''
+})
+
+// 新建请求时清除旧回执和幂等键，保留输入并重新试算。
 function reset() {
   operation.value = ''
   receipt.value = undefined
   error.value = ''
 }
 
-// 首次调用生成幂等键，网络中断后沿用原键，已有请求号时只查询结果。
+// 明确额度不足时解锁重算，结果不明时原键重试，已有请求号时只查状态。
 async function submit() {
-  if (busy.value) return
+  if (submitDisabled.value) return
   error.value = ''
   if (!/^qx_[A-Za-z0-9_-]{43}$/.test(key.value)) {
     error.value = '请输入应用与 Key 页面签发的 QuotaX 应用密钥。'
-    return
-  }
-  if (!content.value.trim()) {
-    error.value = '请填写需要处理的文本。'
     return
   }
   busy.value = true
@@ -40,7 +53,6 @@ async function submit() {
       operation.value = 'live-' + Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
     }
     const id = receipt.value?.requestId
-    const parameters = { text: content.value, maxOutputTokens: route.value === 'summary' ? limit.value : undefined }
     const response = await fetch('/v1/calls/' + (id ? encodeURIComponent(id) : route.value), {
       method: id ? 'GET' : 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       headers: {
@@ -48,10 +60,15 @@ async function submit() {
         'Idempotency-Key': operation.value,
         'Content-Type': 'application/json',
       },
-      body: id ? undefined : JSON.stringify(parameters),
+      body: id ? undefined : JSON.stringify(parameters.value),
     })
     const data = await response.json().catch(() => undefined)
     if (!data?.requestId) {
+      if (!id && response.status === 402 && data?.code === 'INSUFFICIENT_QUOTA') {
+        operation.value = ''
+        error.value = '提交时 QuotaX 共享额度不足，未冻结点数，也未调用模型。请调整参数或发放额度。'
+        return
+      }
       if (!id && [400, 401, 403, 404, 422].includes(response.status)) operation.value = ''
       throw new Error(data?.message ?? `请求失败（HTTP ${response.status}），请核对调用记录。`)
     }
@@ -67,10 +84,10 @@ async function submit() {
 <template>
   <header class="page-title">
     <h1>AI 调用</h1>
-    <p class="field-hint muted">使用 {{ model }} 处理文本。提交后会将正文发送给 DeepSeek，产生模型费用并消耗共享额度。</p>
+    <p class="field-hint muted">QuotaX 会根据正文自动试算。提交后，正文将发送给 DeepSeek 的 {{ model }} 模型，可能产生费用。</p>
   </header>
-  <div class="live-workspace">
-    <form class="demo-form" @submit.prevent="submit">
+  <form class="live-workspace" @submit.prevent="submit">
+    <div class="demo-form">
       <label>QuotaX 应用 Key
         <input v-model.trim="key" autocomplete="off" type="password" placeholder="qx_ 开头的应用密钥"
           :readonly="busy || !!operation" required>
@@ -90,25 +107,61 @@ async function submit() {
         <textarea v-model="content" rows="8" :readonly="busy || !!operation" required
           :maxlength="route === 'summary' ? 4000 : 2000" placeholder="输入待处理的文本，请勿包含密钥或敏感信息"></textarea>
       </label>
+      <p v-if="content.trim() && validation" role="alert" class="error">{{ validation }}</p>
+    </div>
+    <section v-if="!operation" class="panel" aria-live="polite">
+      <div class="panel-heading">
+        <h2>费用与预占</h2>
+        <button type="button" class="quiet" :disabled="!!validation || estimating" @click="refreshEstimate">刷新试算</button>
+      </div>
+      <p v-if="validation" class="muted">{{ content.trim() ? '修正参数后自动试算。' : '填写正文即可查看预计用量、预占点数和共享余额。' }}</p>
+      <p v-else-if="estimating" class="muted">正在试算…</p>
+      <p v-else-if="estimateError" class="error">试算失败（{{ estimateError }}）。可刷新试算，或直接提交由服务端核验额度。</p>
+      <template v-else-if="estimate">
+        <div class="reserve-total">
+          <span>预计预占</span>
+          <strong>{{ formatPoints(estimate.reservedPoints) }} 点</strong>
+        </div>
+        <dl>
+          <div><dt>共享可用</dt><dd>{{ formatPoints(estimate.availablePoints) }} 点</dd></div>
+          <div v-if="insufficient" class="gap"><dt>额度缺口</dt><dd>还差 {{ formatPoints(estimate.shortfallPoints) }} 点</dd></div>
+          <div v-else><dt>预占后可用</dt><dd>{{ remaining }} 点</dd></div>
+        </dl>
+        <div v-if="insufficient" class="ledger-actions remedy">
+          <button v-if="estimate.affordableMaxOutputTokens" class="secondary" type="button"
+            @click="limit = estimate.affordableMaxOutputTokens">将输出上限调至 {{ estimate.affordableMaxOutputTokens }}</button>
+          <RouterLink to="/" target="_blank" rel="noopener" class="quota-link">去发放额度 ↗</RouterLink>
+        </div>
+        <p class="muted field-hint">尚未冻结额度。{{ route === 'classify' ? '分类按次预占。' : '' }}提交时会重新检查共享余额。</p>
+        <dl>
+          <div><dt>预计输入 Token</dt><dd>{{ estimate.estimatedInputTokens.toLocaleString('zh-CN') }}</dd></div>
+          <div><dt>最大输出 Token</dt><dd>{{ estimate.maxOutputTokens }}</dd></div>
+          <div><dt>DeepSeek 参考费用</dt><dd>{{ estimate.estimatedCny === null ? '暂不可用' : '¥' + estimate.estimatedCny }}</dd></div>
+        </dl>
+        <p class="muted field-hint">输入估算含系统提示。参考费用按当前时段、缓存全未命中和最大输出计算，实际费用以供应商账单为准。</p>
+      </template>
+    </section>
+    <div class="submission">
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="ledger-actions">
-        <button v-if="!receipt || !['SETTLED', 'RELEASED'].includes(receipt.status)" :disabled="busy">
-          {{ busy ? '请求中…' : receipt ? '查询状态' : operation ? '用原请求号重试' : '调用 DeepSeek' }}
+        <button v-if="!receipt || !['SETTLED', 'RELEASED'].includes(receipt.status)" :disabled="submitDisabled">
+          {{ busy ? '请求中…' : receipt ? '查询状态' : operation ? '用原幂等键重试' : '调用 DeepSeek' }}
         </button>
         <button v-if="operation" type="button" class="secondary" :disabled="busy" @click="reset">新建请求</button>
         <RouterLink v-else class="quota-link" to="/apps">签发应用 Key</RouterLink>
       </div>
       <p v-if="operation && !receipt && !busy" class="muted field-hint">
-        尚未收到回执。请沿用原请求号重试，新建请求可能再次扣费。
+        尚未收到回执。请沿用原幂等键重试，新建请求可能再次扣费。
       </p>
-    </form>
-    <section class="panel" aria-live="polite">
+    </div>
+    <section v-if="operation" class="panel" aria-live="polite">
       <div class="panel-heading">
         <h2>结果与扣费</h2>
         <RouterLink class="quota-link" to="/usage">用量与流水</RouterLink>
       </div>
       <template v-if="receipt">
         <p v-if="receipt.reason" class="status">{{ receipt.reason }}</p>
+        <p v-if="receipt.status === 'RELEASED'" class="muted field-hint">本次预占已释放，未扣除 QuotaX 点数。</p>
         <p v-if="receipt.result || !receipt.reason" class="answer">{{ receipt.result || '未返回正文' }}</p>
         <dl>
           <div><dt>状态</dt><dd>{{ callStatusLabel(receipt.status) }}</dd></div>
@@ -118,22 +171,31 @@ async function submit() {
         </dl>
         <p class="muted field-hint">请求号 <code>{{ receipt.requestId }}</code></p>
       </template>
-      <p v-else class="muted">{{ busy ? '正在等待模型回执…' : '提交后可在这里核对生成内容、Token 用量和实际扣点。' }}</p>
+      <p v-else class="muted">{{ busy ? '正在等待模型回执…' : '暂未确认调用结果，请使用原幂等键重试。' }}</p>
       <p v-if="operation" class="muted field-hint">幂等键 <code>{{ operation }}</code></p>
     </section>
-  </div>
+  </form>
 </template>
 
 <style scoped>
-.live-workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 2.5rem; align-items: start; }
-.panel { padding-left: 2.5rem; border-left: 1px solid var(--line); overflow-wrap: anywhere; }
+.live-workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1rem 2.5rem; align-items: start; }
+.demo-form, .submission { min-width: 0; }
+.submission { grid-column: 1; grid-row: 2; }
+.panel { grid-column: 2; grid-row: 1 / 3; padding-left: 2.5rem; border-left: 1px solid var(--line); overflow-wrap: anywhere; }
 .panel-heading h2 { margin: 0; }
+.reserve-total { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin-top: 1.2rem; }
+.reserve-total strong { font: 600 1.55rem var(--mono); }
+.gap dt, .gap dd { color: var(--danger); font-weight: 600; }
+.remedy { margin: .8rem 0; gap: 1rem; }
+.remedy button { font-size: .88rem; }
 .answer { white-space: pre-wrap; line-height: 1.85; }
-dl div { display: flex; justify-content: space-between; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+dl { margin: .55rem 0; }
+dl div { display: flex; flex-wrap: wrap; gap: .4rem; justify-content: space-between; padding: .65rem 0; border-bottom: 1px solid var(--line); }
 dt { color: var(--muted); }
 dd { margin: 0; font-variant-numeric: tabular-nums; }
 @media (max-width: 1060px) {
   .live-workspace { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+  .panel, .submission { grid-column: auto; grid-row: auto; }
   .panel { padding: 1.5rem 0 0; border-left: 0; border-top: 1px solid var(--line); }
 }
 </style>

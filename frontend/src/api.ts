@@ -16,13 +16,14 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return response.json()
 }
 
-// 取得 CSRF 令牌后提交运营接口的写请求。
-export async function change<T>(path: string, method: 'POST' | 'DELETE', body?: object | URLSearchParams) {
-  const csrf = await api<{ headerName: string; token: string }>('/session/csrf')
+// 取得 CSRF 令牌后提交运营请求，允许调用方同时取消令牌获取和业务请求。
+export async function change<T>(path: string, method: 'POST' | 'DELETE', body?: object | URLSearchParams, signal?: AbortSignal) {
+  const csrf = await api<{ headerName: string; token: string }>('/session/csrf', { signal })
   const headers = new Headers({ [csrf.headerName]: csrf.token })
   if (body && !(body instanceof URLSearchParams)) headers.set('Content-Type', 'application/json')
   return api<T>(path, {
     method,
+    signal,
     headers,
     body: body instanceof URLSearchParams || body === undefined ? body : JSON.stringify(body),
   })

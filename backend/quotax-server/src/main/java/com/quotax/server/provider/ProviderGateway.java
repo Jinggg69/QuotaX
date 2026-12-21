@@ -3,6 +3,7 @@ package com.quotax.server.provider;
 import java.util.Optional;
 
 import com.quotax.pojo.dto.DemoCallDTO;
+import com.quotax.pojo.dto.EstimatedUsageDTO;
 import com.quotax.pojo.dto.ParametersDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
@@ -18,9 +19,9 @@ public interface ProviderGateway {
         return null;
     }
 
-    // 按上游实际使用的提示和文本估算输入用量。
-    default long estimateInputTokens(ValidatedCallDTO call) {
-        return call.inputUpperBound();
+    // 默认按校验后的输入上界和输出限制估算，不派发请求。
+    default EstimatedUsageDTO estimateUsage(ValidatedCallDTO call) {
+        return new EstimatedUsageDTO(call.inputUpperBound(), call.outputLimit());
     }
 
     // 仅允许显式支持模拟场景的上游接收管理台演示请求。

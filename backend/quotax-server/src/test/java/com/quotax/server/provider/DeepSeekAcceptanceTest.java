@@ -11,6 +11,7 @@ import java.time.LocalDate;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quotax.common.DeepSeekConstants;
 import com.quotax.common.QuotaConstants;
 import com.quotax.pojo.dto.ActionDTO;
@@ -32,6 +33,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.convention.TestBean;
@@ -39,7 +41,9 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -47,7 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @SpringBootTest(properties = {
         "spring.datasource.username=quotax_test", "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
-        "quotax.operator.password=test-only", "quotax.provider.type=deepseek",
+        "quotax.operator.username=Havertz", "quotax.operator.password=test-only", "quotax.provider.type=deepseek",
         "quotax.provider.deepseek.api-key=test-only", "quotax.rate-limit.enabled=false",
         "quotax.recovery.enabled=false", "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false"
 })
@@ -129,16 +133,62 @@ class DeepSeekAcceptanceTest {
         assertThat(costs.report(day, app, null, 1).summary().total()).isEqualTo(999);
     }
 
-    // 验证应用鉴权、HTTP 派发、事务计费、幂等、追踪、成本快照、核验、审批及流水，最后清理专用库。
+    // 通过真实会话和 CSRF 校验运营试算，并检查额度不足不会冻结或发起上游请求。
+    private void verifyEstimates(String secret) throws Exception {
+        String url = "/admin/v1/calls/summary/estimate";
+        String text = "a".repeat(707 - DeepSeekConstants.MESSAGE_OVERHEAD_TOKENS
+                - DeepSeekConstants.SUMMARY_PROMPT.getBytes(StandardCharsets.UTF_8).length);
+        var json = new ObjectMapper();
+        String body = json.writeValueAsString(new ParametersDTO(text, 200));
+        var before = quota.balance();
+        var session = new MockHttpSession();
+        var csrf = json.readTree(mvc.perform(get("/admin/v1/session/csrf").session(session))
+                .andReturn().getResponse().getContentAsByteArray());
+        String headerName = csrf.get("headerName").asText();
+        mvc.perform(post(url).session(session).header(headerName, csrf.get("token").asText())
+                        .contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/admin/v1/session/login").session(session).header(headerName, csrf.get("token").asText())
+                        .param("username", "Havertz").param("password", "test-only")).andExpect(status().isNoContent());
+        mvc.perform(post(url).session(session).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        String token = json.readTree(mvc.perform(get("/admin/v1/session/csrf").session(session))
+                .andReturn().getResponse().getContentAsByteArray()).get("token").asText();
+        mvc.perform(post(url).session(session).header(headerName, token).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.estimatedInputTokens").value(707))
+                .andExpect(jsonPath("$.availablePoints").value("1000"))
+                .andExpect(jsonPath("$.reservedPoints").value("1107"))
+                .andExpect(jsonPath("$.shortfallPoints").value("107"))
+                .andExpect(jsonPath("$.affordableMaxOutputTokens").value(146))
+                .andExpect(jsonPath("$.text").doesNotExist());
+        mvc.perform(post(url).session(session).header(headerName, token).contentType("application/json")
+                        .content(json.writeValueAsString(new ParametersDTO(text, 100))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reservedPoints").value("907"));
+        mvc.perform(post("/admin/v1/calls/classify/estimate").session(session).header(headerName, token)
+                        .contentType("application/json").content(json.writeValueAsString(new ParametersDTO(text, null))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reservedPoints").value("5"))
+                .andExpect(jsonPath("$.maxOutputTokens").value(32));
+        mvc.perform(post("/v1/calls/summary").header("Authorization", "Bearer " + secret)
+                        .header("Idempotency-Key", "insufficient").contentType("application/json").content(body))
+                .andExpect(status().isPaymentRequired()).andExpect(jsonPath("$.code").value("INSUFFICIENT_QUOTA"));
+        assertThat(HITS.get()).isZero();
+        assertThat(quota.balance()).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM quota_ledger", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM gateway_call", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM model_cost", Integer.class)).isZero();
+    }
+
+    // 验证运营试算、应用鉴权、派发、事务计费、幂等、核验、审批及流水，最后清理专用库。
     @Test
     void settlesOrReviewsWithoutDuplicateDispatch() throws Exception {
         try {
             var app = new CallingApplicationDTO(UUID.randomUUID().toString());
             jdbc.update("INSERT INTO application (id, name) VALUES (?, ?)", app.id(), "联调应用");
-            quota.grant("operator", new GrantDTO("grant", "5000", "联调额度"));
+            quota.grant("operator", new GrantDTO("grant", "1000", "联调额度"));
             String secret = "qx_" + "a".repeat(43);
             jdbc.update("INSERT INTO api_key(id, application_id, digest, key_prefix) VALUES (?,?,SHA2(?,256),?)",
                     UUID.randomUUID().toString(), app.id(), secret, secret.substring(0, 12));
+            verifyEstimates(secret);
+            quota.grant("operator", new GrantDTO("additional", "4000", "追加联调额度"));
             mvc.perform(post("/v1/calls/summary")).andExpect(status().isUnauthorized());
             mvc.perform(post("/v1/calls/summary").header("Authorization", "Bearer " + secret)
                             .header("Idempotency-Key", "first").contentType("application/json")
@@ -147,6 +197,7 @@ class DeepSeekAcceptanceTest {
                     .andExpect(jsonPath("$.inputTokens").value(40)).andExpect(jsonPath("$.outputTokens").value(5));
             var summary = new ParametersDTO("会议纪要", 100);
             var settled = calls.submit(app, "summary", "first", summary);
+            assertThat(settled.reservedPoints()).isEqualTo(calls.estimate("summary", summary).reservedPoints());
             assertThat(settled.status()).isEqualTo(CallVO.Status.SETTLED);
             assertThat(settled.chargedPoints()).isEqualTo("50");
             assertThat(Long.parseLong(settled.reservedPoints())).isGreaterThan(204);

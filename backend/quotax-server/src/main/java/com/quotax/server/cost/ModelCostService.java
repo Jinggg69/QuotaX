@@ -15,7 +15,9 @@ import com.quotax.common.GatewayConstants;
 import com.quotax.common.ModelCostConstants;
 import com.quotax.common.QuotaConstants;
 import com.quotax.pojo.dto.CostQueryDTO;
+import com.quotax.pojo.dto.EstimatedUsageDTO;
 import com.quotax.pojo.dto.ModelPriceDTO;
+import com.quotax.pojo.dto.ModelRatesDTO;
 import com.quotax.pojo.dto.ProviderResultDTO;
 import com.quotax.pojo.dto.ProviderTraceDTO;
 import com.quotax.pojo.dto.ReceiptDTO;
@@ -80,23 +82,47 @@ public class ModelCostService {
         }
 
         var time = (trace.generatedAt() == null ? call.createdAt() : trace.generatedAt()).atZone(QuotaConstants.BOOKING_ZONE);
+        var rates = rates(call.modelName(), time);
+        if (rates == null) {
+            return null;
+        }
+        BigDecimal amount = amount(rates, hit, miss, receipt.outputTokens());
+        return new ModelCostEntity(call.requestId(), hit, miss, trace.generatedAt(), rates.version(),
+                rates.period(), rates.hit(), rates.miss(), rates.output(), rates.source(), amount);
+    }
+
+    // 提交前假设输入均未命中缓存、输出达到上限；报价不可用时不影响点数试算。
+    public String previewCny(String model, EstimatedUsageDTO usage) {
+        try {
+            var rates = rates(model, clock.instant().atZone(QuotaConstants.BOOKING_ZONE));
+            return rates == null ? null : amount(rates, 0, usage.inputTokens(), usage.maxOutputTokens())
+                    .stripTrailingZeros().toPlainString();
+        } catch (RuntimeException failure) {
+            log.warn("Model price preview unavailable error={}", failure.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    // 试算与回执估算使用同一套版本和上海分时价格。
+    private ModelRatesDTO rates(String model, ZonedDateTime time) {
         String period = period(time);
         if (period == null) {
             return null;
         }
-        ModelPriceEntity price = mapper.activePrice(call.modelName(), time.toLocalDate());
+        ModelPriceEntity price = mapper.activePrice(model, time.toLocalDate());
         if (price == null) {
             return null;
         }
         boolean peak = ModelCostConstants.PEAK.equals(period);
-        BigDecimal hitPrice = peak ? price.peakHit() : price.offHit();
-        BigDecimal missPrice = peak ? price.peakMiss() : price.offMiss();
-        BigDecimal outputPrice = peak ? price.peakOutput() : price.offOutput();
-        BigDecimal amount = hitPrice.multiply(BigDecimal.valueOf(hit))
-                .add(missPrice.multiply(BigDecimal.valueOf(miss)))
-                .add(outputPrice.multiply(BigDecimal.valueOf(receipt.outputTokens()))).movePointLeft(6);
-        return new ModelCostEntity(call.requestId(), hit, miss, trace.generatedAt(), price.effectiveDate(),
-                period, hitPrice, missPrice, outputPrice, price.source(), amount);
+        return new ModelRatesDTO(price.effectiveDate(), period, peak ? price.peakHit() : price.offHit(),
+                peak ? price.peakMiss() : price.offMiss(), peak ? price.peakOutput() : price.offOutput(), price.source());
+    }
+
+    // 合计三项用量后按每百万 Token 的人民币单价换算，不提前舍入。
+    private static BigDecimal amount(ModelRatesDTO rates, long hit, long miss, long output) {
+        return rates.hit().multiply(BigDecimal.valueOf(hit))
+                .add(rates.miss().multiply(BigDecimal.valueOf(miss)))
+                .add(rates.output().multiply(BigDecimal.valueOf(output))).movePointLeft(6);
     }
 
     // 仅允许请求模型或已知对应的实际版本，避免跨模型套价。
