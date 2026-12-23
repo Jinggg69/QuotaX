@@ -7,6 +7,8 @@ import { formatPoints, type Balance } from './quota'
 import { openDifferences, refreshOpen } from './openDifferences'
 import { ruleLabel } from './reconciliation'
 import { setQuotaBalance } from './quotaState'
+import { useSelection } from './useSelection'
+import { useCallCount } from './useCallCount'
 import Hint from './Hint.vue'
 import UsageTable from './UsageTable.vue'
 import SpendingChart from './SpendingChart.vue'
@@ -15,9 +17,12 @@ import Icon from './Icon.vue'
 const names = ref(new Map<string, string>())
 const account = ref<Balance>()
 const report = ref<Overview>()
+const { displayed: callCount, counting } = useCallCount(report)
+const refreshId = ref(0)
 const errors = ref<string[]>([])
 const loading = ref(false)
 const range = ref(7)
+const periods = useSelection()
 const firstRun = computed(() => report.value && !report.value.recent.length && !report.value.spending.length)
 const groups = computed(() => {
   const counts = new Map<string, number>()
@@ -36,8 +41,9 @@ const todayChange = computed(() => {
 const wideAmounts = computed(() => [account.value?.available, account.value?.held, summary.value?.today]
   .some(value => String(value ?? '').length > 8))
 
-// 各模块独立读取，局部失败时空出对应指标，避免把未知数量误报成零。
-async function load() {
+// 手动刷新时重播图标，各模块独立读取，局部失败时空出对应指标。
+async function load(manual = false) {
+  if (manual) refreshId.value++
   loading.value = true
   errors.value = []
   const [quota, overview, apps] = await Promise.allSettled([
@@ -64,8 +70,8 @@ onMounted(load)
       <span class="day" v-if="report"><Icon name="calendar" :size="15" />{{ report.today }} · 上海时间</span>
     </div>
     <div class="ledger-actions">
-      <button class="secondary" :disabled="loading" aria-label="刷新工作台" @click="load">
-        <Icon name="refresh" :size="16" /><span class="refresh">{{ loading ? '刷新中' : '刷新' }}</span>
+      <button class="secondary" :disabled="loading" aria-label="刷新工作台" @click="load(true)">
+        <Icon :key="refreshId" :class="{ spinning: refreshId }" name="refresh" :size="16" /><span class="refresh">{{ loading ? '刷新中' : '刷新' }}</span>
       </button>
       <RouterLink class="grant" to="/quota"><Icon name="plus" :size="16" />发放额度</RouterLink>
     </div>
@@ -108,7 +114,8 @@ onMounted(load)
       </RouterLink>
       <RouterLink :to="{ path: '/usage', query: { tab: 'usage', date: report?.today } }">
         <span><Icon name="call" :size="16" />今日调用（笔）<Hint text="按调用发起日统计。" @click.prevent /></span>
-        <b>{{ report?.callsToday.toLocaleString('zh-CN') ?? '—' }}</b>
+        <b aria-hidden="true" class="call-count" :class="{ counting }">{{ callCount?.toLocaleString('zh-CN') ?? '—' }}</b>
+        <span class="sr-only" aria-live="polite">{{ report?.callsToday.toLocaleString('zh-CN') ?? '—' }}</span>
         <small>今日发起调用</small>
       </RouterLink>
       <RouterLink to="/usage?tab=usage&status=PENDING_REVIEW">
@@ -142,7 +149,7 @@ onMounted(load)
       <section class="panel">
         <div class="panel-heading">
           <h2>额度消费趋势</h2>
-          <div class="segmented" role="group" aria-label="消费统计区间">
+          <div ref="periods" class="segmented selection" role="group" aria-label="消费统计区间">
             <button v-for="days in [7, 30]" :key="days" :aria-pressed="range === days"
               @click="range = days">近 {{ days }} 天</button>
           </div>
@@ -228,6 +235,10 @@ onMounted(load)
 .metrics b { font-size: min(clamp(1.65rem, 2.2vw, 2rem), 140cqi / var(--digits, 1)); letter-spacing: -.025em; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
 .metrics small, .panel-heading .muted { font-size: .79rem; color: var(--subtle); }
 .pending { color: var(--warning); }
+.call-count { font-variant-numeric: tabular-nums; transition: color .16s; }
+.counting { color: var(--selection-text); }
+.spinning { animation: refresh-turn .48s ease-out; }
+@keyframes refresh-turn { to { transform: rotate(1turn); } }
 
 .total { color: var(--muted); font-size: .83rem; }
 .total strong { color: var(--text); font-size: 1.1rem; margin-inline: .2rem; font-weight: 600; }
@@ -239,7 +250,7 @@ ol { margin: 0; padding: 0; list-style: none; }
 .ranking strong, .ranking small { text-align: right; }
 .ranking small { color: var(--subtle); font-size: .76rem; }
 .track { grid-column: 2; height: 4px; border-radius: 0; background: var(--selected); }
-.track span { display: block; background: var(--data); height: 100%; border-radius: 0; }
+.track span { display: block; background: var(--data); height: 100%; border-radius: 0; transition: width .26s ease-out; }
 
 .recent-panel { grid-column: 1 / -1; }
 

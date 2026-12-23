@@ -65,7 +65,8 @@ function tick(value: number) {
 .chart { display: flex; height: 11.25rem; gap: 1rem; color: var(--subtle); font-size: .76rem; margin: 1.45rem 3.8rem 2rem 0; }
 .axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; margin-block: -.5rem; }
 .plot { flex: 1; position: relative; color: var(--data); }
-svg { width: 100%; height: 100%; overflow: visible; }
+svg { width: 100%; height: 100%; overflow: visible; animation: reveal .22s ease-out; }
+@keyframes reveal { from { opacity: .3; } }
 .end-label { position: absolute; left: calc(100% + 9px); transform: translateY(-50%); font-size: .8rem; font-weight: 600; color: var(--data); white-space: nowrap; }
 .day { position: absolute; top: 0; bottom: 0; transform: translateX(-50%); }
 .day:first-of-type { transform: none; --position: 0%; }

@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, useId } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from './api'
 import { formatShanghaiTime, shanghaiToday } from './billing'
 import { decimal, fetchCosts, fetchPrices, money, type CostReport, type ModelPrice } from './cost'
 import CostAmount from './CostAmount.vue'
+import CostBreakdown from './CostBreakdown.vue'
 import FilterBar from './FilterBar.vue'
 import Hint from './Hint.vue'
 import CopyValue from './CopyValue.vue'
 import Pager from './Pager.vue'
 import { revealPage } from './pagination'
 import ModelPrices from './ModelPrices.vue'
+import ModelName from './ModelName.vue'
+import { isDeepSeekModel } from './model'
 import { formatPoints } from './quota'
 
 const tab = ref<'report' | 'prices'>('report')
@@ -28,14 +31,17 @@ const models = computed(() => [...new Set(prices.value.map(p => p.modelName))])
 const page = ref(1)
 const region = ref<HTMLElement>()
 const report = ref<CostReport>()
+const detailId = useId()
+const expanded = ref<boolean[]>([])
 const summary = computed(() => report.value?.summary)
 const loading = ref(false)
 const error = ref('')
 const optionsError = ref('')
 const priceError = ref('')
 
-// 每次查询冻结筛选条件，翻页继续使用上次提交的条件。
+// 每次查询收起旧明细，翻页继续使用上次提交的筛选条件。
 async function load(pageNumber?: number) {
+  expanded.value = []
   if (pageNumber === undefined) applied.value = { ...filters }
   loading.value = true
   error.value = ''
@@ -77,7 +83,11 @@ onMounted(async () => {
   <p v-if="priceError" class="error" role="alert">价格加载失败。{{ priceError }} <button class="quiet" @click="loadPrices">重试</button></p>
   <section v-if="tab === 'report'" class="panel">
     <p v-if="optionsError" class="error">应用选项加载失败。{{ optionsError }}</p>
-    <FilterBar :summary="[applied.date, appNames.get(applied.appId) || applied.appId, applied.modelName].filter(Boolean).join(' · ')">
+    <FilterBar>
+      <template #summary>
+        {{ [applied.date, appNames.get(applied.appId) || applied.appId].filter(Boolean).join(' · ') }}
+        <template v-if="applied.modelName"> · <ModelName :name="applied.modelName" /></template>
+      </template>
       <form class="usage-filters" @submit.prevent="load()">
         <label>调用日期（上海）<input v-model="filters.date" type="date" required :disabled="loading"></label>
         <label>应用
@@ -88,7 +98,7 @@ onMounted(async () => {
           </select>
         </label>
         <label>请求模型
-          <select v-model="filters.modelName" :disabled="loading">
+          <select v-model="filters.modelName" :class="{ 'deepseek-select': isDeepSeekModel(filters.modelName) }" :disabled="loading">
             <option value="">全部模型</option>
             <option v-if="filters.modelName && !models.includes(filters.modelName)">{{ filters.modelName }}</option>
             <option v-for="model in models" :key="model">{{ model }}</option>
@@ -104,7 +114,7 @@ onMounted(async () => {
         <div class="cost-total">
           <div><span class="label-inline">DeepSeek 估算费用（元）<Hint text="仅汇总已结算且计量完整的调用。" /></span><strong :title="summary.estimatedCny === null ? undefined : '¥' + decimal(summary.estimatedCny)">{{ summary.estimatedCny === null ? '—' : money(summary.estimatedCny) }}</strong></div>
           <div class="coverage">
-            <p>{{ applied.date }} · {{ appNames.get(applied.appId) || applied.appId || '全部应用' }} · {{ applied.modelName || '全部模型' }}</p>
+            <p>{{ applied.date }} · {{ appNames.get(applied.appId) || applied.appId || '全部应用' }} · <ModelName :name="applied.modelName || '全部模型'" /></p>
             <p>共 {{ summary.total }} 笔　已估算 {{ summary.estimated }}　依据不足 {{ summary.missing }}　待核验 {{ summary.pending }}</p>
           </div>
         </div>
@@ -117,16 +127,27 @@ onMounted(async () => {
                 <th class="num">缓存命中 / 未命中</th><th class="num">实扣（点）</th><th class="num">估算费用（元）</th>
               </tr></thead>
               <tbody>
-                <tr v-for="row in report.records" :key="row.requestId">
-                  <td data-label="发起时间 / 请求号">
-                    <div>{{ formatShanghaiTime(row.calledAt) }}<br><CopyValue :value="row.requestId" label="请求号" compact /></div>
-                  </td>
-                  <td data-label="应用 / 模型" class="ledger-reference"><div>{{ appNames.get(row.appId) || row.appId }}<p class="muted">{{ row.upstreamModel || row.modelName }}</p></div></td>
-                  <td data-label="输入 / 输出（Token）" class="num">{{ row.inputTokens ?? '—' }} / {{ row.outputTokens ?? '—' }}</td>
-                  <td data-label="缓存命中 / 未命中" class="num">{{ row.cacheHit ?? '—' }} / {{ row.cacheMiss ?? '—' }}</td>
-                  <td data-label="实扣（点）" class="num">{{ row.chargedPoints === null ? '—' : formatPoints(row.chargedPoints) }}</td>
-                  <td data-label="估算费用（元）" class="num"><CostAmount :cost="row" /></td>
-                </tr>
+                <template v-for="(row, index) in report.records" :key="row.requestId">
+                  <tr>
+                    <td data-label="发起时间 / 请求号">
+                      <div>{{ formatShanghaiTime(row.calledAt) }}<br><CopyValue :value="row.requestId" label="请求号" compact /></div>
+                    </td>
+                    <td data-label="应用 / 模型" class="ledger-reference">
+                      <div>{{ appNames.get(row.appId) || row.appId }}<p class="muted"><ModelName :name="row.upstreamModel || row.modelName" /></p></div>
+                    </td>
+                    <td data-label="输入 / 输出（Token）" class="num">{{ row.inputTokens ?? '—' }} / {{ row.outputTokens ?? '—' }}</td>
+                    <td data-label="缓存命中 / 未命中" class="num">{{ row.cacheHit ?? '—' }} / {{ row.cacheMiss ?? '—' }}</td>
+                    <td data-label="实扣（点）" class="num">{{ row.chargedPoints === null ? '—' : formatPoints(row.chargedPoints) }}</td>
+                    <td data-label="估算费用（元）" class="num">
+                      <CostAmount v-model:open="expanded[index]" :cost="row" :controls="detailId + '-' + index" />
+                    </td>
+                  </tr>
+                  <tr v-if="row.estimatedCny !== null" class="breakdown-row" :aria-hidden="!expanded[index]">
+                    <td colspan="6">
+                      <CostBreakdown :id="detailId + '-' + index" :cost="row" :open="!!expanded[index]" />
+                    </td>
+                  </tr>
+                </template>
               </tbody>
             </table>
           </div>
@@ -146,6 +167,9 @@ onMounted(async () => {
 .empty { margin: 2rem 0; }
 .cost-table { margin-top: 1.25rem; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .cost-table td { vertical-align: top; }
+.records .breakdown-row, .records .breakdown-row td { border: 0; padding: 0; }
+.records .breakdown-row td::before { content: none; }
+.breakdown-row .cost-breakdown { width: 100%; }
 @container (min-width: 716px) {
   table { table-layout: fixed; }
   th:first-child { width: 22%; }

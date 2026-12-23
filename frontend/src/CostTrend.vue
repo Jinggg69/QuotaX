@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { percent, yuan, type AnalysisFilters, type CostDay } from './analysis'
 import { money } from './cost'
 import { formatPoints } from './quota'
+import { useSelection } from './useSelection'
 
 const props = defineProps<{ trend: CostDay[]; filters: AnalysisFilters }>()
 const metrics = [
@@ -11,6 +12,7 @@ const metrics = [
   { key: 'cacheHitPercent', label: '缓存命中率', unit: '%' },
 ] as const
 const metric = ref<(typeof metrics)[number]>(metrics[0])
+const indicators = useSelection()
 const selected = ref(Math.max(0, props.trend.map(day => day.metrics.total > 0).lastIndexOf(true)))
 const current = computed(() => props.trend[selected.value])
 const plot = ref<HTMLElement>()
@@ -76,7 +78,7 @@ onMounted(() => reveal(selected.value))
   <section class="panel trend" aria-label="每日趋势">
     <div class="trend-head">
       <h2>每日趋势 <small>单位（{{ metric.unit }}）</small></h2>
-      <div class="segmented" role="group" aria-label="趋势指标">
+      <div ref="indicators" class="segmented selection" role="group" aria-label="趋势指标">
         <button v-for="option in metrics" :key="option.key" type="button"
           :aria-pressed="option.key === metric.key" @click="metric = option">{{ option.label }}</button>
       </div>
@@ -147,7 +149,7 @@ small { color: var(--muted); font-weight: 400; margin-left: .35rem; }
 .bars button { flex: 1; min-width: 0; position: relative; background: transparent; border: 0; padding: 0; display: flex; align-items: end; justify-content: center; border-radius: 0; }
 .bars button:hover { background: var(--hover); }
 .bars button:focus-visible { outline-offset: -2px; }
-.bar { background: var(--data-muted); width: min(56%, 2.5rem); min-height: 2px; border-radius: 2px 2px 0 0; transition: background-color .12s; }
+.bar { background: var(--data-muted); width: min(56%, 2.5rem); min-height: 2px; border-radius: 2px 2px 0 0; transition: height .2s ease-out, background-color .12s; }
 .bars button[aria-pressed=true] .bar { background: var(--data); }
 .bars button[aria-pressed=true] .tick { color: var(--text); font-weight: 600; }
 .tick, .unavailable { color: var(--subtle); }

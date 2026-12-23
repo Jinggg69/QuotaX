@@ -5,6 +5,8 @@ import { api, change, errorMessage } from './api'
 import CopyValue from './CopyValue.vue'
 import Icon from './Icon.vue'
 import Overlay from './Overlay.vue'
+import SubmitButton from './SubmitButton.vue'
+import { useSuccessFeedback } from './useSuccessFeedback'
 
 interface Application { id: string; name: string; createdAt: string }
 interface Key { id: string; keyPrefix: string; createdAt: string; revokedAt: string | null }
@@ -17,6 +19,7 @@ const issued = ref<IssuedKey>()
 const name = ref('')
 const search = ref('')
 const creating = ref(false)
+const { succeeded, showSuccess } = useSuccessFeedback()
 const revoking = ref<Key>()
 const matches = computed(() => apps.value.filter(app =>
   app.name.toLowerCase().includes(search.value.trim().toLowerCase())))
@@ -58,13 +61,16 @@ function closeDialog() {
   error.value = ''
 }
 
-// 创建应用并清除列表搜索，自动选中新应用。
+// 创建成功后立即选中新应用，显示回执后关闭创建框。
 function add() {
+  if (busy.value || succeeded.value || !name.value.trim()) return
   return run(async () => {
     const app = await change<Application>('/apps', 'POST', { name: name.value.trim() })
-    name.value = ''
     search.value = ''
-    creating.value = false
+    showSuccess(() => {
+      creating.value = false
+      name.value = ''
+    })
     apps.value.unshift(app)
     await show(app)
   })
@@ -151,13 +157,14 @@ function revoke(app: Application, key: Key) {
       <p v-else-if="!error" class="empty">{{ selected ? '尚未签发 Key。签发后可用于该应用的 API 调用。' : '创建或选择应用后可签发 Key。' }}</p>
     </section>
   </div>
-  <Overlay v-if="creating" kind="confirm" title="创建应用" :locked="busy" @close="closeDialog">
+  <Overlay v-if="creating" v-slot="{ dismiss }" kind="confirm" title="创建应用" :locked="busy || succeeded" @close="closeDialog">
     <form class="add-app" @submit.prevent="add">
-      <label>应用名称<input v-model="name" placeholder="如智能客服" required maxlength="100" autofocus></label>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <label>应用名称<input v-model="name" :readonly="busy || succeeded" placeholder="如智能客服" required maxlength="100" autofocus></label>
+      <p v-if="error && !succeeded" class="error" role="alert">{{ error }}</p>
       <div class="ledger-actions">
-        <button type="button" class="secondary" :disabled="busy" @click="closeDialog">取消</button>
-        <button :disabled="busy || !name.trim()">{{ busy ? '正在创建…' : '创建应用' }}</button>
+        <button type="button" class="secondary" :disabled="busy || succeeded" @click="dismiss">取消</button>
+        <SubmitButton :pending="busy" :success="succeeded" :disabled="!name.trim()"
+          pending-label="正在创建" success-label="已创建">创建应用</SubmitButton>
       </div>
     </form>
   </Overlay>

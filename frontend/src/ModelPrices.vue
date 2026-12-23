@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import Overlay from './Overlay.vue'
 import Hint from './Hint.vue'
+import ModelName from './ModelName.vue'
 import { errorMessage } from './api'
 import { shanghaiToday } from './billing'
 import { addPrice, decimal, type ModelPrice } from './cost'
@@ -12,7 +13,7 @@ const draft = ref<ModelPrice>()
 const saving = ref(false)
 const confirming = ref(false)
 const error = ref('')
-const message = ref('')
+const published = ref<ModelPrice>()
 const today = shanghaiToday()
 const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10)
 const current = computed(() => props.models.map(model =>
@@ -27,7 +28,7 @@ const pattern = '(0|[1-9][0-9]{0,5})([.][0-9]{1,6})?'
 // 复制所选报价，清空来源并要求运营指定新的生效日。
 function start(price: ModelPrice) {
   draft.value = { ...price, effectiveDate: '', source: '' }
-  message.value = ''
+  published.value = undefined
   error.value = ''
 }
 
@@ -40,7 +41,7 @@ async function publish() {
   error.value = ''
   try {
     await addPrice(price)
-    message.value = `已发布 ${price.modelName} 的 ${price.effectiveDate} 价格版本。`
+    published.value = price
     draft.value = undefined
     emit('published')
   } catch (failure) { error.value = errorMessage(failure) }
@@ -54,10 +55,10 @@ async function publish() {
       <h2>DeepSeek 价格（元 / 百万 Token）</h2>
       <a class="quota-link" href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/" target="_blank" rel="noopener">查看官方价格</a>
     </div>
-    <p v-if="message" role="status" class="success">{{ message }}</p>
+    <p v-if="published" role="status" class="success">已发布 <ModelName :name="published.modelName" /> 的 {{ published.effectiveDate }} 价格版本。</p>
     <form v-if="draft" @submit.prevent="confirming = true">
       <fieldset :disabled="saving">
-        <legend>新增版本 · {{ draft.modelName }}<Hint text="单价为非负数，整数和小数各最多 6 位。新价格从生效日零点起适用，历史估算保持不变。" /></legend>
+        <legend>新增版本 · <ModelName :name="draft.modelName" /><Hint text="单价为非负数，整数和小数各最多 6 位。新价格从生效日零点起适用，历史估算保持不变。" /></legend>
         <div class="metadata">
           <label>生效日期（上海）<input v-model="draft.effectiveDate" type="date" required :min="tomorrow" max="2038-12-31"></label>
           <label>价格来源<input v-model.trim="draft.source" required maxlength="128" placeholder="如供应商调价公告"></label>
@@ -78,7 +79,7 @@ async function publish() {
       </fieldset>
     </form>
     <Overlay v-if="confirming && draft" kind="confirm" title="发布价格版本" @close="confirming = false">
-      <p>确认发布 {{ draft.modelName }} 在 {{ draft.effectiveDate }} 生效的价格？</p>
+      <p>确认发布 <ModelName :name="draft.modelName" /> 在 {{ draft.effectiveDate }} 生效的价格？</p>
       <p class="warning">发布后无法覆盖该版本。已结算调用的历史估算保持不变。</p>
       <div class="ledger-actions">
         <button class="secondary" @click="confirming = false">返回修改</button>
@@ -90,7 +91,7 @@ async function publish() {
         <thead><tr><th>模型 / 生效日</th><th><span class="label-inline">时段<Hint text="上海时间周一至周五 09:00–12:00、14:00–18:00 为高峰，其余为空闲。按生成时间选价（缺失时按发起时间），节假日已维护至 2027 年。" /></span></th><th class="num" v-for="field in fields" :key="field.off">{{ field.label }}</th><th>来源</th><th>操作</th></tr></thead>
         <tbody v-for="price in prices" :class="{ current: current.includes(price) }" :key="price.modelName + price.effectiveDate">
           <tr>
-            <td rowspan="2" class="price-model">{{ price.modelName }}<p>{{ price.effectiveDate }}
+            <td rowspan="2" class="price-model"><ModelName :name="price.modelName" /><p>{{ price.effectiveDate }}
               <span v-if="current.includes(price)" class="badge badge-success">生效中</span>
               <span v-else-if="price.effectiveDate > today" class="badge badge-neutral">待生效</span>
               <span v-else class="muted">历史</span>

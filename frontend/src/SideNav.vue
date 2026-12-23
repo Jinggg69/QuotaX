@@ -2,9 +2,13 @@
 import { computed } from 'vue'
 import type { NavEntry } from './main'
 import Icon from './Icon.vue'
+import ModelName from './ModelName.vue'
 import { openDifferences } from './openDifferences'
 import { quotaBalance } from './quotaState'
 import { formatPoints } from './quota'
+import { useSelection } from './useSelection'
+
+const navigation = useSelection()
 
 const props = defineProps<{
   sections: readonly NavEntry[]
@@ -46,9 +50,9 @@ const meter = computed(() => {
 </script>
 
 <template>
-  <nav aria-label="管理台" :class="{ mini: collapsed }">
+  <nav ref="navigation" aria-label="管理台" class="selection" :class="{ mini: collapsed }">
     <div v-for="{ group, links } in groups" :key="group" class="nav-group">
-      <div v-if="group && !collapsed" class="nav-label">{{ group }}</div>
+      <div v-if="group" class="nav-label" :aria-hidden="collapsed">{{ group }}</div>
       <RouterLink v-for="link in links" :key="link.path" :to="link.path" :aria-label="link.title"
         :title="collapsed ? link.title : undefined" @click="$emit('navigate')">
         <Icon :name="link.icon" :size="19" />
@@ -81,7 +85,8 @@ const meter = computed(() => {
     </button>
     <div id="operator-menu" popover>
       <strong>{{ operator }}</strong>
-      <p class="muted">{{ liveModel ? 'AI 调用 · ' + liveModel : '本地演示模式' }}</p>
+      <p v-if="liveModel" class="muted">AI 调用 · <ModelName :name="liveModel" provider="deepseek" /></p>
+      <p v-else class="muted">本地演示模式</p>
       <button type="button" class="secondary" :disabled="busy" @click="$emit('logout')">
         <Icon name="logout" :size="16" />退出
       </button>
@@ -90,14 +95,15 @@ const meter = computed(() => {
 </template>
 
 <style scoped>
-nav { overflow-y: auto; flex: 1; min-height: 0; padding: 0 .2rem .8rem; scrollbar-width: thin; }
+nav { overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; padding: 0 .2rem .8rem; scrollbar-width: thin; }
+nav::before { border-radius: 6px; background: var(--data-soft); box-shadow: inset 3px 0 var(--data); }
 .nav-group + .nav-group { margin-top: 1.35rem; }
-.nav-label { color: var(--subtle); margin: 0 .8rem .45rem; font-size: .75rem; font-weight: 500; }
-nav a, .account { display: flex; align-items: center; padding: 0 .8rem; gap: .8rem; min-height: 2.5rem; border-radius: 6px; text-decoration: none; color: #424a57; position: relative; }
+.nav-label { color: var(--subtle); margin-inline: .8rem; font-size: .75rem; font-weight: 500; height: 1.62rem; overflow: hidden; transition: height var(--slide), opacity .15s; }
+nav a, .account { display: flex; align-items: center; padding: 0 .8rem; gap: .8rem; min-height: 2.5rem; border-radius: 6px; text-decoration: none; color: #424a57; position: relative; transition: padding var(--slide), color .16s; }
 nav a + a { margin-top: .15rem; }
 nav a:hover, .account:hover { background: var(--hover); color: var(--text); }
-nav a.router-link-exact-active { color: var(--accent); background: var(--selected); font-weight: 600; }
-nav a.router-link-exact-active::before { content: ''; position: absolute; left: 0; top: .45rem; bottom: .45rem; width: 2.5px; border-radius: 2px; background: var(--accent); }
+nav a.router-link-exact-active { color: var(--selection-text); background: transparent; font-weight: 600; }
+nav a span, .quota-meter, .operator { animation: sidebar-label .18s ease-out; }
 .counter { margin-left: auto; padding: 0 .4rem; border-radius: 4px; background: var(--warning-soft); color: var(--warning); font-weight: 600; font-size: .75rem; }
 
 .quota-meter {
@@ -120,7 +126,9 @@ nav a.router-link-exact-active::before { content: ''; position: absolute; left: 
 #operator-menu { position: fixed; inset: auto auto 5rem 1rem; margin: 0; padding: 1rem; width: 210px; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 26px #151d301c; color: var(--text); overflow-wrap: anywhere; }
 #operator-menu p { font-size: .8rem; margin: .15rem 0 .8rem; }
 #operator-menu button { width: 100%; }
-.mini .nav-group + .nav-group { margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
-.mini a, .mini .account { justify-content: center; padding-inline: 0; }
+.mini .nav-label { height: 0; opacity: 0; }
+.mini .nav-group + .nav-group { margin-top: .7rem; padding-top: .65rem; border-top: 1px solid var(--line); }
+.mini a { padding-inline: .6rem 0; }
+.mini .account { padding-inline: .4rem 0; }
 .mini .counter { position: absolute; top: .2rem; right: .2rem; width: 7px; height: 7px; font-size: 0; padding: 0; background: var(--warning-border); }
 </style>

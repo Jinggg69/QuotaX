@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/src/Dashboard.vue"
+        ],
+        "createdAt": "2026-12-23T06:22:12.473Z",
+        "reason": "Codex review: the existing .urgent-banner is a conditional role=status warning for reconciliation discrepancies and pending calls. Its amber edge appears in the approved dashboard preview and predates these motion changes."
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "frontend/src/CallStatusOrb.vue"
+        ],
+        "createdAt": "2026-12-23T06:44:02.507Z",
+        "reason": "Codex review: the 3px translucent stroke on .liquid i:last-child draws a moving wave highlight clipped inside the 40px waiting orb. It rotates during the wave animation and fades on settlement."
+      }
+    ]
+  }
+}

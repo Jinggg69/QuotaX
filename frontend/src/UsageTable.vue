@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, toRef } from 'vue'
+import { ref, toRef, useId } from 'vue'
 import { callBadgeClass, callStatusLabel, formatShanghaiTime, routeLabel, shortTime, type UsageRecord } from './billing'
 import { yuan } from './analysis'
 import { money } from './cost'
@@ -7,12 +7,16 @@ import { formatPoints } from './quota'
 import { usePages } from './pagination'
 import CopyValue from './CopyValue.vue'
 import CostAmount from './CostAmount.vue'
+import CostBreakdown from './CostBreakdown.vue'
+import ModelName from './ModelName.vue'
 import Overlay from './Overlay.vue'
 import Pager from './Pager.vue'
 
 const props = defineProps<{ items: UsageRecord[]; names: Map<string, string>; compact?: boolean }>()
 const { page, size, rows, region, changePage } = usePages(toRef(props, 'items'))
 const selected = ref<UsageRecord>()
+const costId = useId()
+const costOpen = ref(true)
 
 // 只有本地模拟调用显示模拟标识，真实调用优先显示上游回传的模型名。
 function model(item: UsageRecord) {
@@ -45,7 +49,7 @@ function model(item: UsageRecord) {
           <td data-label="应用 / 模型">
             <div class="app">
               <strong :title="names.get(item.appId) || item.appId">{{ names.get(item.appId) || item.appId }}</strong>
-              <small :title="model(item)">{{ model(item) }}</small>
+              <small :title="model(item)"><ModelName :name="model(item)" :provider="item.providerType" /></small>
             </div>
           </td>
           <td data-label="发起时间（上海）">
@@ -61,7 +65,7 @@ function model(item: UsageRecord) {
             <span v-if="item.cost?.status === 'SETTLED' && item.cost.estimatedCny === null" class="badge badge-warning">依据不足</span>
             <span v-else :title="yuan(item.cost?.estimatedCny ?? null)">{{ money(item.cost?.estimatedCny ?? null, 4) }}</span>
           </td>
-          <td data-label="操作" class="num"><button type="button" class="link-button" @click="selected = item">详情</button></td>
+          <td data-label="操作" class="num"><button type="button" class="link-button" @click="selected = item; costOpen = true">详情</button></td>
         </tr>
       </tbody>
     </table>
@@ -77,8 +81,8 @@ function model(item: UsageRecord) {
       <div><dt>请求号</dt><dd><CopyValue :value="selected.call.requestId" label="请求号" /></dd></div>
       <div><dt>发起时间（上海）</dt><dd>{{ formatShanghaiTime(selected.calledAt) }}</dd></div>
       <div><dt>路由与计价</dt><dd>{{ routeLabel(selected.routeCode) }}</dd></div>
-      <div><dt>请求模型</dt><dd>{{ selected.modelName || model(selected) }}</dd></div>
-      <div v-if="selected.upstreamModel"><dt>实际模型</dt><dd>{{ selected.upstreamModel }}</dd></div>
+      <div><dt>请求模型</dt><dd><ModelName :name="selected.modelName || model(selected)" :provider="selected.providerType" /></dd></div>
+      <div v-if="selected.upstreamModel"><dt>实际模型</dt><dd><ModelName :name="selected.upstreamModel" :provider="selected.providerType" /></dd></div>
       <div v-if="selected.latencyMs != null"><dt>耗时</dt><dd>{{ selected.latencyMs }} ms</dd></div>
       <div v-if="selected.finishReason"><dt>结束原因</dt><dd>{{ selected.finishReason }}</dd></div>
     </dl>
@@ -88,7 +92,16 @@ function model(item: UsageRecord) {
       <div><dt>缓存命中 / 未命中</dt><dd>{{ selected.cost?.cacheHit ?? '—' }} / {{ selected.cost?.cacheMiss ?? '—' }}</dd></div>
       <div><dt>预占点数</dt><dd>{{ formatPoints(selected.call.reservedPoints) }}</dd></div>
       <div><dt>实扣点数</dt><dd><strong>{{ selected.call.chargedPoints == null ? '—' : formatPoints(selected.call.chargedPoints) }}</strong></dd></div>
-      <div><dt>估算费用（元）</dt><dd><CostAmount v-if="selected.cost" :cost="selected.cost" expanded /><span v-else>—</span></dd></div>
+      <div>
+        <dt>估算费用（元）</dt>
+        <dd>
+          <CostAmount v-if="selected.cost" v-model:open="costOpen" :cost="selected.cost" :controls="costId" exact />
+          <span v-else>—</span>
+        </dd>
+        <dd v-if="selected.cost && selected.cost.estimatedCny !== null" class="cost-basis">
+          <CostBreakdown :id="costId" :cost="selected.cost" :open="costOpen" />
+        </dd>
+      </div>
     </dl>
     <h3>关联凭证</h3>
     <dl>
@@ -111,7 +124,8 @@ function model(item: UsageRecord) {
 strong { font-weight: 600; }
 time { white-space: nowrap; }
 h3 { margin: 1.4rem 0 .6rem; padding-top: 1.2rem; border-top: 1px solid var(--line); }
-dl div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 1rem; padding: .48rem 0; }
+dl > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 1rem; padding: .48rem 0; }
+.cost-basis { flex-basis: 100%; }
 dt { color: var(--muted); }
 dd { text-align: right; min-width: 0; margin-left: auto; max-width: 100%; }
 @container (min-width: 716px) {

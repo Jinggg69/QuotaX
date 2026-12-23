@@ -4,6 +4,8 @@ import { api, ApiError, change, errorMessage } from './api'
 import Icon from './Icon.vue'
 import CopyValue from './CopyValue.vue'
 import LedgerTable from './LedgerTable.vue'
+import SubmitButton from './SubmitButton.vue'
+import { useSuccessFeedback } from './useSuccessFeedback'
 import { setQuotaBalance } from './quotaState'
 import { fetchLedger, formatPoints, MAX_GRANT_POINTS, type Balance, type GrantInput, type GrantReceipt, type LedgerEntry } from './quota'
 
@@ -13,6 +15,7 @@ const points = ref(pending.value?.points ?? '')
 const reason = ref(pending.value?.reason ?? '')
 const submission = ref<{ receipt: GrantReceipt; points: string }>()
 const submitting = ref(false)
+const { succeeded, showSuccess } = useSuccessFeedback()
 const grantError = ref('')
 
 const balance = ref<Balance>()
@@ -99,9 +102,9 @@ async function loadRecentGrants() {
   }
 }
 
-// 发放额度或沿用原操作号重试，入账后刷新余额和发放记录。
+// 发放额度或沿用原操作号重试，收到回执后提示成功并刷新余额和发放记录。
 async function submitGrant() {
-  if (submitting.value || balanceLoading.value || recentLoading.value) return
+  if (submitting.value || succeeded.value || balanceLoading.value || recentLoading.value) return
   grantError.value = ''
   submission.value = undefined
   let grant = pending.value
@@ -124,6 +127,7 @@ async function submitGrant() {
   try {
     const receipt = await change<GrantReceipt>('/grants', 'POST', grant)
     submission.value = { receipt, points: grant.points }
+    showSuccess()
     clearPendingGrant(grant.operationId)
     points.value = ''
     reason.value = ''
@@ -193,9 +197,10 @@ onMounted(() => {
         <p v-if="grantError" class="error" role="alert">{{ grantError }}</p>
         <p v-else-if="pending && !submitting" class="muted">这笔发放尚未收到回执，重试将沿用原操作号。</p>
         <div class="ledger-actions">
-          <button :disabled="submitting || balanceLoading || recentLoading">
-            {{ submitting ? '正在发放…' : pending ? '重试发放' : '发放额度' }}
-          </button>
+          <SubmitButton :pending="submitting && !submission" :success="succeeded"
+            :disabled="balanceLoading || recentLoading" pending-label="正在发放" success-label="已发放">
+            {{ pending ? '重试发放' : '发放额度' }}
+          </SubmitButton>
           <span v-if="projected" class="muted" aria-live="polite">预计可用 <strong>{{ projected }}</strong> 点</span>
         </div>
       </form>

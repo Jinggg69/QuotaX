@@ -5,6 +5,8 @@ import { callBadgeClass, callStatusLabel, type CallRecord } from './billing'
 import { formatPoints } from './quota'
 import { errorMessage } from './api'
 import CopyValue from './CopyValue.vue'
+import CallStatusOrb from './CallStatusOrb.vue'
+import ModelName from './ModelName.vue'
 import Hint from './Hint.vue'
 
 defineProps<{ model: string }>()
@@ -15,6 +17,7 @@ const key = ref('')
 const busy = ref(false)
 const error = ref('')
 const receipt = ref<CallRecord>()
+const settled = computed(() => receipt.value?.status === 'SETTLED')
 const operation = ref('')
 
 const { parameters, validation, estimate, estimating, estimateError, insufficient, refreshEstimate } =
@@ -89,6 +92,7 @@ async function submit() {
       <h1>AI 调用</h1>
       <span class="badge badge-warning">真实调用</span>
       <Hint :text="'QuotaX 会根据正文自动试算。提交后，正文将发送给 DeepSeek 的 ' + model + ' 模型，可能产生费用。'" />
+      <ModelName class="active-model muted" :name="model" provider="deepseek" />
     </div>
   </header>
   <form class="live-workspace" @submit.prevent="submit">
@@ -162,31 +166,43 @@ async function submit() {
         <h2>结果与扣费</h2>
         <RouterLink class="quota-link" to="/usage?tab=usage">用量与流水</RouterLink>
       </div>
+      <div v-if="busy || settled" class="call-feedback">
+        <CallStatusOrb :settled="settled" />
+        <div>
+          <strong v-if="busy">{{ receipt ? '正在查询调用状态…' : '正在等待模型回执…' }}</strong>
+          <strong v-else class="settled">已结算<span v-if="receipt?.chargedPoints != null"> · 实扣 {{ formatPoints(receipt.chargedPoints) }} 点</span></strong>
+          <p class="muted">{{ route === 'summary' ? '文本摘要' : '文本分类' }} · <ModelName :name="model" provider="deepseek" /></p>
+        </div>
+      </div>
       <template v-if="receipt">
         <p v-if="receipt.reason" class="status">{{ receipt.reason }}</p>
         <p v-if="receipt.status === 'RELEASED'" class="muted field-hint">本次预占已释放，未扣除 QuotaX 点数。</p>
         <p v-if="receipt.result || !receipt.reason" class="answer">{{ receipt.result || '未返回正文' }}</p>
         <dl>
-          <div><dt>状态</dt><dd><span :class="callBadgeClass(receipt.status)">{{ callStatusLabel(receipt.status) }}</span></dd></div>
+          <div v-if="!settled"><dt>状态</dt><dd><span :class="callBadgeClass(receipt.status)">{{ callStatusLabel(receipt.status) }}</span></dd></div>
           <div><dt>输入 / 输出 Token</dt><dd>{{ receipt.inputTokens ?? '—' }} / {{ receipt.outputTokens ?? '—' }}</dd></div>
           <div><dt>预占点数</dt><dd>{{ formatPoints(receipt.reservedPoints) }}</dd></div>
           <div><dt>实扣点数</dt><dd><strong>{{ receipt.chargedPoints == null ? '—' : formatPoints(receipt.chargedPoints) }}</strong></dd></div>
         </dl>
         <p class="muted field-hint">请求号 <CopyValue :value="receipt.requestId" label="请求号" /></p>
       </template>
-      <p v-else class="muted">{{ busy ? '正在等待模型回执…' : '暂未确认调用结果，请使用原幂等键重试。' }}</p>
+      <p v-else-if="!busy" class="muted">暂未确认调用结果，请使用原幂等键重试。</p>
       <p v-if="operation" class="muted field-hint">幂等键 <CopyValue :value="operation" label="幂等键" /></p>
     </section>
   </form>
 </template>
 
 <style scoped>
+.active-model { font-size: .88rem; overflow-wrap: anywhere; }
 .live-workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--gap); align-items: start; grid-template-rows: auto 1fr; }
 .demo-form, .submission { min-width: 0; }
 .submission { grid-column: 1; grid-row: 2; }
 .result { grid-column: 2; grid-row: 1 / 3; overflow-wrap: anywhere; }
 .result .reserve-total { padding: .85rem; background: var(--canvas); border-radius: var(--radius); }
 .panel-heading h2 { margin: 0; }
+.call-feedback { display: flex; align-items: center; gap: .85rem; margin-bottom: 1rem; }
+.call-feedback .settled { color: var(--success); }
+.call-feedback p { margin-top: .16rem; font-size: .8rem; }
 .reserve-total { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin-top: 1.2rem; }
 .reserve-total strong { font: 600 1.55rem var(--mono); }
 .gap dt, .gap dd { color: var(--danger); font-weight: 600; }

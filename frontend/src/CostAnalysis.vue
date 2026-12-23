@@ -5,7 +5,10 @@ import { api, errorMessage } from './api'
 import { fetchAnalysis, percent, rateChange, recentDates, relativeChange, yuan, type CostMetrics, type AnalysisFilters, type CostAnalysis } from './analysis'
 import { fetchPrices, money } from './cost'
 import { formatPoints } from './quota'
+import { useSelection } from './useSelection'
 import CostTrend from './CostTrend.vue'
+import ModelName from './ModelName.vue'
+import { isDeepSeekModel } from './model'
 import FilterBar from './FilterBar.vue'
 import Hint from './Hint.vue'
 import Icon from './Icon.vue'
@@ -13,6 +16,7 @@ import Icon from './Icon.vue'
 const route = useRoute()
 const router = useRouter()
 const defaults = recentDates(7)
+const periods = useSelection()
 const filters = reactive<AnalysisFilters>({
   startDate: String(route.query.startDate || defaults.startDate),
   endDate: String(route.query.endDate || defaults.endDate),
@@ -145,12 +149,15 @@ onUnmounted(() => request?.abort())
       <h1>成本分析</h1>
       <Hint text="DeepSeek 估算费用，最终以供应商账单为准。" />
     </div>
-    <div class="segmented" role="group" aria-label="快捷日期">
+    <div ref="periods" class="segmented selection" role="group" aria-label="快捷日期">
       <button v-for="days in [7, 30, 90]" :key="days" type="button"
         :aria-pressed="isRange(days)" @click="chooseRange(days)">近 {{ days }} 天</button>
     </div>
   </header>
-  <FilterBar :summary="[names.get(applied.appId) || applied.appId || '全部应用', applied.modelName || '全部模型'].join(' · ')">
+  <FilterBar>
+    <template #summary>
+      {{ names.get(applied.appId) || applied.appId || '全部应用' }} · <ModelName :name="applied.modelName || '全部模型'" />
+    </template>
     <form class="filters" @submit.prevent="load">
       <label>开始日期（上海）<input type="date" v-model="filters.startDate" required min="1970-01-01" max="2038-12-31"></label>
       <label>结束日期<input type="date" v-model="filters.endDate" required min="1970-01-01" max="2038-12-31"></label>
@@ -162,7 +169,7 @@ onUnmounted(() => request?.abort())
         </select>
       </label>
       <label>请求模型
-        <select v-model="filters.modelName">
+        <select v-model="filters.modelName" :class="{ 'deepseek-select': isDeepSeekModel(filters.modelName) }">
           <option value="">全部模型</option>
           <option v-if="filters.modelName && !models.includes(filters.modelName)">{{ filters.modelName }}</option>
           <option v-for="name in models" :key="name">{{ name }}</option>
@@ -234,7 +241,8 @@ onUnmounted(() => request?.abort())
               <button class="group" type="button"
                 @click="narrow(dimension === 'applications' ? 'appId' : 'modelName', item.key)">
                 <span class="rank" v-if="dimension === 'applications'">{{ index + 1 }}</span>
-                <span class="label" :class="{ mono: dimension === 'models' }">{{ dimension === 'applications' ? names.get(item.key) || item.key : item.key }}</span>
+                <span v-if="dimension === 'applications'" class="label">{{ names.get(item.key) || item.key }}</span>
+                <ModelName v-else class="label mono" :name="item.key" />
                 <span class="amount" :title="yuan(item.estimatedCny)">{{ money(item.estimatedCny) }}</span>
                 <small>{{ item.estimated }} 笔</small>
                 <span class="track" aria-hidden="true"><span :style="{ width: (item.sharePercent || '0') + '%' }" /></span>
@@ -298,7 +306,7 @@ li:last-child .group { border-bottom: 0; }
 }
 @media (max-width: 500px) {
   .filters { font-size: .83rem; gap: .65rem; }
-  .filters input, .filters select { padding-inline: .35rem; font-size: .8rem; }
+  .filters input, .filters select { padding-inline: var(--model-padding, .35rem) .35rem; font-size: .8rem; }
   .overview div { padding-inline: .7rem; }
   .overview div:nth-child(2) { padding-right: 0; }
   .overview dd { font-size: 1.15rem; }

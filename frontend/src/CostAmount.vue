@@ -1,28 +1,26 @@
 <script setup lang="ts">
 import { decimal, money, type ModelCost } from './cost'
-import { callStatusLabel, formatShanghaiTime } from './billing'
+import { callStatusLabel } from './billing'
+import Icon from './Icon.vue'
 
-defineProps<{ cost: ModelCost; expanded?: boolean }>()
+defineProps<{ cost: ModelCost; controls: string; exact?: boolean }>()
+const open = defineModel<boolean>('open', { default: false })
 </script>
 
 <template>
-  <details v-if="cost.estimatedCny !== null" class="cost-detail" :open="expanded">
-    <summary :title="'¥' + decimal(cost.estimatedCny)">
-      {{ expanded ? '¥' + decimal(cost.estimatedCny) : money(cost.estimatedCny, 4) }}
-    </summary>
-    <p v-if="!expanded">精确估算 ¥{{ decimal(cost.estimatedCny) }}</p>
-    <p>{{ cost.periodName === 'PEAK' ? '高峰' : '空闲' }} · {{ cost.priceVersion }} 版</p>
-    <p>{{ cost.source }}</p>
-    <p>{{ cost.generatedAt ? '生成' : '按发起时间估算' }} {{ formatShanghaiTime(cost.generatedAt || cost.calledAt) }}</p>
-    <p>每百万 Token 单价（元）</p>
-    <p>命中 {{ decimal(cost.hitPrice) }} · 未命中 {{ decimal(cost.missPrice) }} · 输出 {{ decimal(cost.outputPrice) }}</p>
-  </details>
+  <button v-if="cost.estimatedCny !== null" type="button" class="cost-toggle" :aria-controls="controls"
+    :aria-expanded="open" :title="'¥' + decimal(cost.estimatedCny)" @click="open = !open">
+    <span class="sr-only">估算费用明细</span>
+    {{ exact ? '¥' + decimal(cost.estimatedCny) : money(cost.estimatedCny, 4) }}
+    <Icon name="down" :size="16" />
+  </button>
   <span v-else-if="cost.status === 'SETTLED'" class="badge badge-warning">依据不足</span>
   <span v-else class="muted">{{ cost.status === 'RELEASED' ? '已释放' : callStatusLabel(cost.status) }}</span>
 </template>
 
 <style scoped>
-.cost-detail summary { cursor: pointer; font: 600 .94rem var(--mono); }
-.cost-detail p { color: var(--muted); font-size: .82rem; white-space: normal; overflow-wrap: anywhere; max-width: 16rem; min-width: min(10rem, 100%); }
-.cost-detail p:first-of-type { margin-top: .5rem; }
+.cost-toggle { max-width: 100%; padding: .28rem .36rem; color: var(--selection-text); background: transparent; border: 0; font: 600 .94rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.cost-toggle:hover, .cost-toggle[aria-expanded=true] { background: var(--data-soft); }
+.cost-toggle .icon { transition: transform .26s cubic-bezier(.2, .8, .25, 1); }
+.cost-toggle[aria-expanded=true] .icon { transform: rotate(180deg); }
 </style>

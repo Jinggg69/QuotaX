@@ -14,6 +14,8 @@ import {
   type BillLine,
 } from './billing'
 import Overlay from './Overlay.vue'
+import SubmitButton from './SubmitButton.vue'
+import { useSuccessFeedback } from './useSuccessFeedback'
 import BillTotals from './BillTotals.vue'
 import CopyValue from './CopyValue.vue'
 import Hint from './Hint.vue'
@@ -33,6 +35,8 @@ const statementsError = ref('')
 
 const generateDate = ref(shanghaiYesterday())
 const generating = ref(false)
+const { succeeded, showSuccess } = useSuccessFeedback()
+const generatingBill = computed(() => generating.value || succeeded.value)
 const generateError = ref('')
 const generateNotice = ref('')
 
@@ -123,18 +127,18 @@ async function selectBill(bill: Bill) {
   }
 }
 
-// 提交手动出账请求，为指定已结束自然日生成或复用日账单并展开明细。
+// 出账后立即刷新列表，成功提示结束后展开本次账单明细。
 async function submitGenerate() {
   const day = generateDate.value.trim()
-  if (!day || generating.value) return
+  if (!day || generatingBill.value || statementsLoading.value) return
   generating.value = true
   generateError.value = ''
   generateNotice.value = ''
   try {
     const bill = await generateStatement(day)
     generateNotice.value = `已完成 ${bill.bookDay} 出账（${statementStatusLabel(bill.status)}），总实扣 ${formatPoints(bill.chargedPoints)} 点。`
-    await loadStatements()
-    await selectBill(bill)
+    showSuccess(() => void selectBill(bill))
+    void loadStatements()
   } catch (failure) {
     generateError.value = errorMessage(failure)
   } finally {
@@ -153,7 +157,7 @@ onMounted(() => {
 <template>
   <header class="page-title panel-heading">
     <h1>日账单</h1>
-    <button class="secondary" type="button" :disabled="previewLoading || statementsLoading || generating" @click="refreshAll">
+    <button class="secondary" type="button" :disabled="previewLoading || statementsLoading || generatingBill" @click="refreshAll">
       <Icon name="refresh" :size="16" />刷新账单
     </button>
   </header>
@@ -170,7 +174,7 @@ onMounted(() => {
             v-if="preview"
             class="secondary"
             type="button"
-            :disabled="linesLoading || generating || previewLoading || !!previewError"
+            :disabled="linesLoading || generatingBill || previewLoading || !!previewError"
             @click="selectBill(preview)"
           >
             查看今日明细
@@ -207,12 +211,11 @@ onMounted(() => {
       <h2 id="generate-heading">手动出账</h2>
       <form class="generate-form" @submit.prevent="submitGenerate">
         <label>入账日（上海，仅支持已结束日期）
-          <input v-model="generateDate" type="date" :max="shanghaiYesterday()" :disabled="generating" required>
+          <input v-model="generateDate" type="date" :max="shanghaiYesterday()" :disabled="generatingBill" required>
         </label>
         <div class="ledger-actions">
-          <button :disabled="generating || statementsLoading || !generateDate">
-            {{ generating ? '正在出账…' : '生成日账单' }}
-          </button>
+          <SubmitButton :pending="generating" :success="succeeded" :disabled="statementsLoading || !generateDate"
+            pending-label="正在出账" success-label="出账完成">生成日账单</SubmitButton>
           <Hint text="同一自然日重复出账会保留已有账单快照，不会覆盖草稿或已发布账单。" />
         </div>
       </form>
@@ -253,7 +256,7 @@ onMounted(() => {
                 <td class="num" data-label="结算笔数">{{ sumBillCalls(bill) }}</td>
                 <td class="num" data-label="总实扣点数"><strong>{{ formatPoints(bill.chargedPoints) }}</strong></td>
                 <td class="num" data-label="操作">
-                  <button class="link-button" :disabled="generating" type="button" @click="selectBill(bill)">查看明细</button>
+                  <button class="link-button" :disabled="generatingBill" type="button" @click="selectBill(bill)">查看明细</button>
                 </td>
               </tr>
             </tbody>

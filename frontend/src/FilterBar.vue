@@ -10,7 +10,7 @@ const id = useId()
 <template>
   <div class="filters-host" :class="{ opened }">
     <button type="button" class="secondary toggle" :aria-expanded="opened" :aria-controls="id" @click="opened = !opened">
-      <Icon name="filter" :size="16" />筛选<span>{{ summary }}</span>
+      <Icon name="filter" :size="16" />筛选<span><slot name="summary">{{ summary }}</slot></span>
       <Icon :name="opened ? 'up' : 'down'" :size="16" />
     </button>
     <div :id="id" class="fields"><slot /></div>

@@ -114,9 +114,9 @@ async function logout() {
         <RouterLink to="/" aria-label="QuotaX 工作台" class="brand">Quota<span>X</span></RouterLink>
         <span class="mobile-title">{{ title }}</span>
       </header>
-      <Overlay v-if="menu" title="管理台" kind="menu" @close="menu = false">
+      <Overlay v-if="menu" v-slot="{ dismiss }" title="管理台" kind="menu" @close="menu = false">
         <SideNav :sections="sections" :operator="operator" :live-model="liveModel" :busy="busy"
-          @navigate="menu = false" @logout="logout" />
+          @navigate="dismiss" @logout="logout" />
       </Overlay>
     </template>
     <main class="main">
