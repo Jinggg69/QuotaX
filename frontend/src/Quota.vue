@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, ApiError, change, errorMessage } from './api'
+import Icon from './Icon.vue'
+import CopyValue from './CopyValue.vue'
 import LedgerTable from './LedgerTable.vue'
+import { setQuotaBalance } from './quotaState'
 import { fetchLedger, formatPoints, MAX_GRANT_POINTS, type Balance, type GrantInput, type GrantReceipt, type LedgerEntry } from './quota'
 
 const pendingKey = 'quotax.pendingGrant'
@@ -19,6 +22,14 @@ const balanceError = ref('')
 const recent = ref<LedgerEntry[]>([])
 const recentLoading = ref(true)
 const recentError = ref('')
+
+// 预览本次发放后的可用额度，重试时不对可能已入账的金额重复计算。
+const projected = computed(() => {
+  const amount = points.value.trim()
+  if (pending.value || !balance.value || balanceLoading.value || balanceError.value || !/^[1-9][0-9]{0,18}$/.test(amount)) return
+  const total = BigInt(balance.value.available) + BigInt(amount)
+  if (total <= MAX_GRANT_POINTS) return formatPoints(total)
+})
 
 // 恢复本标签页尚未收到回执的发放，刷新时继续使用原操作号。
 function readPendingGrant(): GrantInput | undefined {
@@ -66,6 +77,7 @@ async function loadBalance() {
   balanceError.value = ''
   try {
     balance.value = await api<Balance>('/quota')
+    setQuotaBalance(balance.value)
   } catch (error) {
     balanceError.value = errorMessage(error)
   } finally {
@@ -136,17 +148,18 @@ onMounted(() => {
 </script>
 
 <template>
-  <header class="page-title">
+  <header class="page-title panel-heading">
     <h1>余额与发放</h1>
+    <button class="secondary" type="button" :disabled="balanceLoading || submitting" @click="loadBalance">
+      <Icon name="refresh" :size="16" />刷新余额
+    </button>
   </header>
 
-  <div class="quota-sections">
+  <div class="quota-sections grants">
     <section class="panel" aria-labelledby="balance-heading">
       <div class="panel-heading quota-heading">
         <h2 id="balance-heading">共享额度</h2>
-        <button class="secondary" type="button" :disabled="balanceLoading || submitting" @click="loadBalance">
-          刷新余额
-        </button>
+        <span class="muted" v-if="balance">余额版本 {{ formatPoints(balance.version) }}</span>
       </div>
       <div aria-live="polite">
         <p v-if="balanceLoading" class="muted">正在读取余额…</p>
@@ -156,15 +169,11 @@ onMounted(() => {
         <dl v-if="balance" class="balance-summary">
           <div class="balance-available">
             <dt>可用额度（点）</dt>
-            <dd><strong>{{ formatPoints(balance.available) }}</strong></dd>
+            <dd><strong :style="{ '--digits': balance.available.length }">{{ formatPoints(balance.available) }}</strong></dd>
           </div>
           <div>
             <dt>冻结额度（点）</dt>
-            <dd><strong>{{ formatPoints(balance.held) }}</strong></dd>
-          </div>
-          <div>
-            <dt>余额版本</dt>
-            <dd><strong>{{ formatPoints(balance.version) }}</strong></dd>
+            <dd><strong :style="{ '--digits': balance.held.length }">{{ formatPoints(balance.held) }}</strong></dd>
           </div>
         </dl>
       </div>
@@ -175,29 +184,32 @@ onMounted(() => {
       <form class="grant-form" @submit.prevent="submitGrant">
         <div class="grant-fields">
           <label>发放点数
-            <input v-model="points" inputmode="numeric" :readonly="!!pending || submitting" required>
+            <input v-model="points" placeholder="输入正整数" inputmode="numeric" :readonly="!!pending || submitting" required>
           </label>
           <label>发放原因
-            <textarea v-model="reason" maxlength="255" rows="2" :readonly="!!pending || submitting" required></textarea>
+            <textarea v-model="reason" maxlength="255" rows="2" placeholder="如本月业务额度补充" :readonly="!!pending || submitting" required></textarea>
           </label>
         </div>
         <p v-if="grantError" class="error" role="alert">{{ grantError }}</p>
         <p v-else-if="pending && !submitting" class="muted">这笔发放尚未收到回执，重试将沿用原操作号。</p>
-        <button :disabled="submitting || balanceLoading || recentLoading">
-          {{ submitting ? '正在发放…' : pending ? '重试发放' : '发放额度' }}
-        </button>
+        <div class="ledger-actions">
+          <button :disabled="submitting || balanceLoading || recentLoading">
+            {{ submitting ? '正在发放…' : pending ? '重试发放' : '发放额度' }}
+          </button>
+          <span v-if="projected" class="muted" aria-live="polite">预计可用 <strong>{{ projected }}</strong> 点</span>
+        </div>
       </form>
       <div v-if="submission" class="grant-receipt" role="status">
         <strong>发放已入账</strong>
         <span>已发放 {{ formatPoints(submission.points) }} 点</span>
-        <span>操作号 <code>{{ submission.receipt.operationId }}</code></span>
+        <span>操作号 <CopyValue :value="submission.receipt.operationId" label="操作号" /></span>
       </div>
     </section>
 
     <section class="panel" aria-labelledby="recent-grants-heading">
       <div class="panel-heading quota-heading">
         <h2 id="recent-grants-heading">近期发放记录</h2>
-        <RouterLink to="/usage" class="quota-link">查看全部流水</RouterLink>
+        <RouterLink to="/usage" class="quota-link">查看全部流水 <Icon name="arrow" :size="15" /></RouterLink>
       </div>
       <div aria-live="polite">
         <p v-if="recentLoading" class="muted">正在加载发放记录…</p>
@@ -208,3 +220,16 @@ onMounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.grants { grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); }
+.grants > :last-child { grid-column: 1 / -1; }
+.quota-heading .muted { font-size: .8rem; }
+.balance-summary { grid-template-columns: minmax(0,1fr); gap: .9rem; }
+.balance-summary div { padding: 0; border: 0; margin: 0; }
+.balance-summary div + div { display: flex; gap: .65rem; align-items: baseline; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: .8rem; }
+.balance-summary dd { font-size: 1.12rem; }
+.balance-available dd { font-size: clamp(1.8rem, 2.65vw, 2.55rem); letter-spacing: -.03em; }
+.ledger-actions span { font-size: .84rem; }
+@media (max-width: 1040px) { .grants { grid-template-columns: minmax(0, 1fr); } }
+</style>

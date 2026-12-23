@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, change, errorMessage } from './api'
+
+import CopyValue from './CopyValue.vue'
+import Icon from './Icon.vue'
+import Overlay from './Overlay.vue'
 
 interface Application { id: string; name: string; createdAt: string }
 interface Key { id: string; keyPrefix: string; createdAt: string; revokedAt: string | null }
@@ -11,6 +15,11 @@ const keys = ref<Key[]>([])
 const selected = ref<Application>()
 const issued = ref<IssuedKey>()
 const name = ref('')
+const search = ref('')
+const creating = ref(false)
+const revoking = ref<Key>()
+const matches = computed(() => apps.value.filter(app =>
+  app.name.toLowerCase().includes(search.value.trim().toLowerCase())))
 const busy = ref(true)
 const error = ref('')
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' })
@@ -41,11 +50,21 @@ onMounted(() => run(async () => {
   if (apps.value.length) await show(apps.value[0])
 }))
 
-// 创建应用并将其设为当前选中的应用。
+// 关闭操作确认框时重置临时状态。
+function closeDialog() {
+  name.value = ''
+  creating.value = false
+  revoking.value = undefined
+  error.value = ''
+}
+
+// 创建应用并清除列表搜索，自动选中新应用。
 function add() {
   return run(async () => {
     const app = await change<Application>('/apps', 'POST', { name: name.value.trim() })
     name.value = ''
+    search.value = ''
+    creating.value = false
     apps.value.unshift(app)
     await show(app)
   })
@@ -61,9 +80,10 @@ function issue(app: Application) {
 
 // 确认后吊销指定 Key，清除相关明文并刷新列表。
 function revoke(app: Application, key: Key) {
-  if (!window.confirm(`吊销 ${key.keyPrefix}？该 Key 将无法继续使用。`)) return
+  if (busy.value || key.revokedAt) return
   return run(async () => {
     await change(`${keyPath(app.id)}/${key.id}`, 'DELETE')
+    revoking.value = undefined
     if (issued.value?.id === key.id) issued.value = undefined
     keys.value = await api<Key[]>(keyPath(app.id))
   })
@@ -71,48 +91,111 @@ function revoke(app: Application, key: Key) {
 </script>
 
 <template>
-  <header class="page-title">
+  <header class="page-title panel-heading">
     <h1>应用与 Key</h1>
+    <button class="secondary" :disabled="busy" @click="error = ''; creating = true">
+      <Icon name="plus" :size="16" />创建应用
+    </button>
   </header>
-  <p v-if="error" class="error" role="alert">{{ error }}</p>
+  <p v-if="error && !creating && !revoking" class="error" role="alert">{{ error }}</p>
   <div class="app-grid">
     <section class="panel" aria-labelledby="apps-heading">
-      <h2 id="apps-heading">应用</h2>
-      <form class="add-app" @submit.prevent="add">
-        <label>应用名称 <input v-model="name" required maxlength="100"></label>
-        <button :disabled="busy || !name.trim()">创建应用</button>
-      </form>
-      <ul v-if="apps.length" class="app-list">
-        <li v-for="app in apps" :key="app.id">
-          <button class="app-choice" :aria-pressed="selected?.id === app.id" :disabled="busy" @click="run(() => show(app))">{{ app.name }}</button>
+      <div class="panel-heading"><h2 id="apps-heading">应用</h2><span class="muted">{{ apps.length }} 个</span></div>
+      <label class="search">
+        <Icon name="search" :size="16" />
+        <input type="search" v-model="search" aria-label="搜索应用" placeholder="搜索应用名称">
+      </label>
+      <ul v-if="matches.length" class="app-list">
+        <li v-for="app in matches" :key="app.id">
+          <button class="app-choice" :aria-pressed="selected?.id === app.id" :disabled="busy" @click="run(() => show(app))">
+            {{ app.name }}<Icon v-if="selected?.id === app.id" name="right" :size="16" />
+          </button>
         </li>
       </ul>
-      <p v-else-if="!busy && !error" class="muted">暂无应用</p>
+      <p v-else-if="!busy && !error" class="empty">{{ apps.length ? '没有匹配的应用。' : '暂无应用。' }}</p>
     </section>
     <section class="panel" aria-labelledby="keys-heading">
       <div class="panel-heading">
         <h2 id="keys-heading">{{ selected ? selected.name + '的 Key' : 'API Key' }}</h2>
-        <button v-if="selected" :disabled="busy" @click="issue(selected)">签发 Key</button>
+        <button v-if="selected" :disabled="busy" @click="issue(selected)"><Icon name="plus" :size="16" />签发 Key</button>
       </div>
-      <div v-if="issued" class="issued" role="status">
-        <strong>请保存此 Key，仅在签发时展示。</strong>
-        <label>Key 明文 <input readonly :value="issued.secret" @focus="($event.target as HTMLInputElement).select()"></label>
-        <button class="secondary" @click="issued = undefined">收起明文</button>
+      <div v-if="selected" class="muted app-id">应用编号 <CopyValue :value="selected.id" label="应用编号" /></div>
+      <div v-if="issued" class="issued warning" role="status">
+        <strong>请保存此 Key，明文仅在签发时展示。</strong>
+        <label>Key 明文<input readonly :value="issued.secret" @focus="($event.target as HTMLInputElement).select()"></label>
+        <div class="ledger-actions">
+          <CopyValue :value="issued.secret" label="Key 明文" button-only />
+          <button class="quiet" @click="issued = undefined">收起明文</button>
+        </div>
       </div>
       <div v-if="keys.length" class="table-wrap">
-        <table>
-          <thead><tr><th>前缀</th><th>签发时间</th><th>状态</th><th>操作</th></tr></thead>
+        <table class="records">
+          <thead><tr><th>前缀</th><th>签发时间（上海）</th><th>状态</th><th class="num">操作</th></tr></thead>
           <tbody>
             <tr v-for="key in keys" :key="key.id">
-              <td><code>{{ key.keyPrefix }}</code></td>
-              <td>{{ dateFormat.format(new Date(key.createdAt)) }}</td>
-              <td>{{ key.revokedAt ? '已吊销' : '有效' }}</td>
-              <td><button v-if="selected && !key.revokedAt" class="secondary" :disabled="busy" @click="revoke(selected, key)">吊销</button></td>
+              <td data-label="前缀"><code>{{ key.keyPrefix }}</code></td>
+              <td data-label="签发时间（上海）">{{ dateFormat.format(new Date(key.createdAt)) }}</td>
+              <td data-label="状态">
+                <span :class="key.revokedAt ? 'badge badge-neutral' : 'badge badge-success'">{{ key.revokedAt ? '已吊销' : '有效' }}</span>
+              </td>
+              <td class="num" data-label="操作">
+                <button v-if="selected && !key.revokedAt" class="link-button revoke" :disabled="busy"
+                  @click="error = ''; revoking = key">吊销</button>
+                <span v-else class="muted">—</span>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-else-if="!busy && !error" class="muted">{{ selected ? '暂无 Key' : '创建或选择应用后可签发 Key。' }}</p>
+      <p v-else-if="busy" class="muted" role="status">正在加载…</p>
+      <p v-else-if="!error" class="empty">{{ selected ? '尚未签发 Key。签发后可用于该应用的 API 调用。' : '创建或选择应用后可签发 Key。' }}</p>
     </section>
   </div>
+  <Overlay v-if="creating" kind="confirm" title="创建应用" :locked="busy" @close="closeDialog">
+    <form class="add-app" @submit.prevent="add">
+      <label>应用名称<input v-model="name" placeholder="如智能客服" required maxlength="100" autofocus></label>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <div class="ledger-actions">
+        <button type="button" class="secondary" :disabled="busy" @click="closeDialog">取消</button>
+        <button :disabled="busy || !name.trim()">{{ busy ? '正在创建…' : '创建应用' }}</button>
+      </div>
+    </form>
+  </Overlay>
+  <Overlay v-if="revoking && selected" kind="confirm" title="吊销 API Key" :locked="busy" @close="closeDialog">
+    <p>确认吊销「{{ selected.name }}」的 <code>{{ revoking.keyPrefix }}</code>？</p>
+    <p class="warning">吊销后，使用该 Key 的新请求将无法通过鉴权。请先确认相关服务已切换密钥。</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div class="ledger-actions">
+      <button class="secondary" :disabled="busy" @click="closeDialog">取消</button>
+      <button class="danger-button" :disabled="busy" @click="revoke(selected, revoking)">{{ busy ? '正在吊销…' : '确认吊销' }}</button>
+    </div>
+  </Overlay>
 </template>
+
+<style scoped>
+.app-grid { display: grid; grid-template-columns: minmax(14rem, .8fr) minmax(0, 2.2fr); gap: var(--gap); align-items: start; }
+.app-list { margin: .75rem 0 0; padding: 0; max-height: 58vh; overflow-y: auto; list-style: none; }
+.app-choice { display: flex; justify-content: space-between; width: 100%; padding: .72rem; color: var(--text); background: transparent; text-align: left; overflow-wrap: anywhere; }
+.app-choice:hover { background: var(--hover); }
+.app-choice[aria-pressed=true] { color: var(--accent); background: var(--selected); font-weight: 600; }
+.app-id { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; font-size: .83rem; margin-bottom: 1rem; }
+.search { position: relative; }
+.search input { padding-left: 2.2rem; }
+.search .icon { position: absolute; top: .7rem; left: .7rem; color: var(--subtle); }
+.issued { display: grid; gap: .75rem; }
+.issued input { font-family: var(--mono); }
+.revoke { color: var(--danger); }
+@container (min-width: 510px) and (max-width: 715px) {
+  .records, .records tbody { display: table; width: 100%; }
+  .records tbody { display: table-row-group; }
+  .records thead { position: static; width: auto; height: auto; clip-path: none; }
+  .records tr { display: table-row; }
+  .records td { display: table-cell; padding: .7rem; text-align: left; border-bottom: 1px solid var(--line); }
+  .records td.num { text-align: right; }
+  .records td::before { content: none; }
+}
+@media (max-width: 800px) {
+  .app-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-list { max-height: 10rem; }
+}
+</style>

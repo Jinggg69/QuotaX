@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import Overlay from './Overlay.vue'
+import Hint from './Hint.vue'
 import { errorMessage } from './api'
 import { shanghaiToday } from './billing'
 import { addPrice, decimal, type ModelPrice } from './cost'
@@ -8,6 +10,7 @@ const props = defineProps<{ prices: ModelPrice[]; models: string[] }>()
 const emit = defineEmits<{ published: [] }>()
 const draft = ref<ModelPrice>()
 const saving = ref(false)
+const confirming = ref(false)
 const error = ref('')
 const message = ref('')
 const today = shanghaiToday()
@@ -32,7 +35,7 @@ function start(price: ModelPrice) {
 async function publish() {
   if (!draft.value || saving.value) return
   const price = draft.value
-  if (!window.confirm(`发布 ${price.modelName} 在 ${price.effectiveDate} 生效的价格？发布后无法覆盖该版本。`)) return
+  confirming.value = false
   saving.value = true
   error.value = ''
   try {
@@ -47,13 +50,14 @@ async function publish() {
 
 <template>
   <section class="panel">
-    <h2>DeepSeek 价格（元 / 百万 Token）</h2>
-    <p class="muted field-hint">上海时间周一至周五 09:00–12:00、14:00–18:00 为高峰，周末、节假日及其他时段为空闲。<a href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/" target="_blank" rel="noopener">查看官方价格</a></p>
-    <p class="muted field-hint">按生成时间选价，缺失时使用调用发起时间。节假日已维护至 2027 年，之后无法确定的高峰时段暂不估算。</p>
+    <div class="panel-heading">
+      <h2>DeepSeek 价格（元 / 百万 Token）</h2>
+      <a class="quota-link" href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/" target="_blank" rel="noopener">查看官方价格</a>
+    </div>
     <p v-if="message" role="status" class="success">{{ message }}</p>
-    <form v-if="draft" @submit.prevent="publish">
+    <form v-if="draft" @submit.prevent="confirming = true">
       <fieldset :disabled="saving">
-        <legend>新增版本 · {{ draft.modelName }}</legend>
+        <legend>新增版本 · {{ draft.modelName }}<Hint text="单价为非负数，整数和小数各最多 6 位。新价格从生效日零点起适用，历史估算保持不变。" /></legend>
         <div class="metadata">
           <label>生效日期（上海）<input v-model="draft.effectiveDate" type="date" required :min="tomorrow" max="2038-12-31"></label>
           <label>价格来源<input v-model.trim="draft.source" required maxlength="128" placeholder="如供应商调价公告"></label>
@@ -62,11 +66,10 @@ async function publish() {
           <div>计费项</div><div>空闲单价</div><div>高峰单价</div>
           <template v-for="field in fields" :key="field.off">
             <div>{{ field.label }}</div>
-            <input v-model="draft[field.off]" :aria-label="'空闲' + field.label" :pattern="pattern" inputmode="decimal" required>
-            <input v-model="draft[field.peak]" :aria-label="'高峰' + field.label" :pattern="pattern" inputmode="decimal" required>
+            <input v-model="draft[field.off]" :aria-label="'空闲' + field.label" :pattern="pattern" title="非负数，整数和小数各最多 6 位" inputmode="decimal" required>
+            <input v-model="draft[field.peak]" :aria-label="'高峰' + field.label" :pattern="pattern" title="非负数，整数和小数各最多 6 位" inputmode="decimal" required>
           </template>
         </div>
-        <p class="muted field-hint">单价为非负数，整数和小数各最多 6 位。新价格从生效日零点起适用，历史估算保持不变。</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <div class="ledger-actions">
           <button :disabled="saving">发布价格</button>
@@ -74,10 +77,18 @@ async function publish() {
         </div>
       </fieldset>
     </form>
+    <Overlay v-if="confirming && draft" kind="confirm" title="发布价格版本" @close="confirming = false">
+      <p>确认发布 {{ draft.modelName }} 在 {{ draft.effectiveDate }} 生效的价格？</p>
+      <p class="warning">发布后无法覆盖该版本。已结算调用的历史估算保持不变。</p>
+      <div class="ledger-actions">
+        <button class="secondary" @click="confirming = false">返回修改</button>
+        <button @click="publish">确认发布</button>
+      </div>
+    </Overlay>
     <div class="table-wrap" role="region" aria-label="价格版本" tabindex="0">
       <table>
-        <thead><tr><th>模型 / 生效日</th><th>时段</th><th v-for="field in fields" :key="field.off">{{ field.label }}</th><th>来源</th><th>操作</th></tr></thead>
-        <tbody v-for="price in prices" :key="price.modelName + price.effectiveDate">
+        <thead><tr><th>模型 / 生效日</th><th><span class="label-inline">时段<Hint text="上海时间周一至周五 09:00–12:00、14:00–18:00 为高峰，其余为空闲。按生成时间选价（缺失时按发起时间），节假日已维护至 2027 年。" /></span></th><th class="num" v-for="field in fields" :key="field.off">{{ field.label }}</th><th>来源</th><th>操作</th></tr></thead>
+        <tbody v-for="price in prices" :class="{ current: current.includes(price) }" :key="price.modelName + price.effectiveDate">
           <tr>
             <td rowspan="2" class="price-model">{{ price.modelName }}<p>{{ price.effectiveDate }}
               <span v-if="current.includes(price)" class="badge badge-success">生效中</span>
@@ -85,11 +96,11 @@ async function publish() {
               <span v-else class="muted">历史</span>
             </p></td>
             <td>空闲</td>
-            <td v-for="field in fields" :key="field.off" :data-label="field.label">{{ decimal(price[field.off]) }}</td>
+            <td class="num" v-for="field in fields" :key="field.off" :data-label="field.label">{{ decimal(price[field.off]) }}</td>
             <td rowspan="2" class="ledger-reference">{{ price.source }}</td>
             <td rowspan="2" class="price-action"><button class="quiet" :disabled="!!draft" @click="start(price)">新增版本</button></td>
           </tr>
-          <tr><td>高峰</td><td v-for="field in fields" :key="field.peak" :data-label="field.label">{{ decimal(price[field.peak]) }}</td></tr>
+          <tr><td>高峰</td><td class="num" v-for="field in fields" :key="field.peak" :data-label="field.label">{{ decimal(price[field.peak]) }}</td></tr>
         </tbody>
       </table>
     </div>
@@ -104,12 +115,15 @@ legend { padding-inline: .5rem; font-weight: 600; }
 .rate-grid { grid-template-columns: auto 1fr 1fr; }
 .table-wrap { margin-top: 1.5rem; font-variant-numeric: tabular-nums; }
 .success { margin-top: 1rem; color: var(--success); }
-@media (max-width: 750px) {
+.current .price-model { font-weight: 600; border-left: 3px solid var(--data); }
+.current .price-model p { font-weight: 400; }
+@container (max-width: 750px) {
   table, tbody { display: block; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem 1rem; padding-block: 1rem; border-top: 1px solid var(--line); }
   tr { display: contents; }
   td { border: 0; padding: .2rem 0; font-size: .85rem; white-space: normal; overflow-wrap: anywhere; }
+  .current .price-model { border-left: none; }
   .price-model { grid-area: 1 / 1 / 2 / 3; padding-right: 6rem; font-weight: 600; }
   .price-model p { font-weight: 400; color: var(--muted); }
   .price-action { grid-area: 1 / 2; justify-self: end; }

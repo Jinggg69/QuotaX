@@ -46,6 +46,36 @@ export function decimal(value: string | null) {
   return value === null ? '—' : value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
 }
 
+// 按字符串四舍五入格式化人民币金额，正数低于最小显示单位时标示为小于该单位。
+export function money(value: string | null, digits = 2) {
+  if (value === null) return '—'
+  const trimmed = value.trim()
+  const negative = trimmed.startsWith('-')
+  const unsigned = negative ? trimmed.slice(1) : trimmed
+  const [rawWhole = '0', rawFrac = ''] = unsigned.split('.')
+  const wholeDigits = rawWhole.replace(/^0+(?=\d)/, '') || '0'
+  const scale = Math.max(0, digits)
+  const fracDigits = rawFrac.replace(/[^0-9]/g, '')
+  const exact = BigInt(wholeDigits + fracDigits)
+  if (exact === 0n) return '¥' + (scale ? '0.' + '0'.repeat(scale) : '0')
+  const unit = scale ? '0.' + '0'.repeat(scale - 1) + '1' : '1'
+  const thresholdShift = Math.max(0, fracDigits.length - scale)
+  const scaledThreshold = 10n ** BigInt(thresholdShift)
+  const wholeInt = BigInt(wholeDigits)
+  const fracInt = fracDigits ? BigInt(fracDigits) : 0n
+  if (!negative && wholeInt === 0n && fracDigits.length >= scale && fracInt < scaledThreshold) {
+    return `<¥${unit}`
+  }
+  const padded = fracDigits.padEnd(scale + 1, '0')
+  const keep = padded.slice(0, scale)
+  const roundUp = Number(padded[scale] ?? '0') >= 5
+  const total = BigInt(wholeDigits + keep) + (roundUp ? 1n : 0n)
+  const str = total.toString().padStart(scale + 1, '0')
+  const intPart = scale ? str.slice(0, -scale) : str
+  const decPart = scale ? '.' + str.slice(-scale) : ''
+  return `${negative ? '−' : ''}¥${intPart}${decPart}`
+}
+
 // 查询同一上海调用日的汇总及明细。
 export function fetchCosts(filters: { date: string; appId: string; modelName: string }, page: number) {
   const params = new URLSearchParams({ ...filters, page: String(page) })

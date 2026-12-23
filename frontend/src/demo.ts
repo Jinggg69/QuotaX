@@ -18,6 +18,7 @@ export interface DemoCallInput {
 export interface DemoPreset {
   id: string
   title: string
+  caseId: string
   hint: string
   routeCode: DemoRoute
   scenario: DemoScenario
@@ -36,7 +37,8 @@ export const demoPresets: DemoPreset[] = [
   {
     id: 'summary-success',
     title: '正常摘要扣费',
-    hint: '预占 30 点 → 实扣 18 点（AC-02）',
+    caseId: 'AC-02',
+    hint: '预占 30 点 → 实扣 18 点',
     routeCode: 'summary',
     scenario: 'SUCCESS',
     text: '0123456789',
@@ -45,7 +47,8 @@ export const demoPresets: DemoPreset[] = [
   {
     id: 'classify-success',
     title: '按次分类扣费',
-    hint: '固定预占并实扣 5 点（AC-08）',
+    caseId: 'AC-08',
+    hint: '固定预占并实扣 5 点',
     routeCode: 'classify',
     scenario: 'SUCCESS',
     text: '客户工单分类验证',
@@ -54,7 +57,8 @@ export const demoPresets: DemoPreset[] = [
   {
     id: 'free-failure',
     title: '明确失败释放',
-    hint: '预占 30 点后全额退回（AC-05）',
+    caseId: 'AC-05',
+    hint: '预占 30 点后全额退回',
     routeCode: 'summary',
     scenario: 'FREE_FAILURE',
     text: '0123456789',
@@ -63,7 +67,8 @@ export const demoPresets: DemoPreset[] = [
   {
     id: 'timeout-recovery',
     title: '超时待恢复',
-    hint: '冻结 30 点，到期后由后台核验结算（AC-06）',
+    caseId: 'AC-06',
+    hint: '冻结 30 点，到期后由后台核验结算',
     routeCode: 'summary',
     scenario: 'TIMEOUT_RECOVERY',
     text: '0123456789',
@@ -72,7 +77,8 @@ export const demoPresets: DemoPreset[] = [
   {
     id: 'over-cap',
     title: '实算超预占',
-    hint: '预占 30 点、回执 35 点，转对账审批（AC-12）',
+    caseId: 'AC-12',
+    hint: '预占 30 点、回执 35 点，转对账审批',
     routeCode: 'summary',
     scenario: 'OVER_CAP',
     text: '0123456789',

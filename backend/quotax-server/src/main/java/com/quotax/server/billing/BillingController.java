@@ -4,10 +4,12 @@ import java.time.LocalDate;
 import java.util.List;
 
 import com.quotax.common.ApiPaths;
+import com.quotax.common.BillingConstants;
 import com.quotax.common.SecurityConstants;
 import com.quotax.pojo.vo.BillVO;
 import com.quotax.pojo.vo.BillLineVO;
 import com.quotax.pojo.vo.CallVO;
+import com.quotax.pojo.vo.OverviewVO;
 import com.quotax.pojo.vo.UsageVO;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.web.bind.annotation.*;
@@ -21,6 +23,12 @@ class BillingController {
     // 注入处理用量及日账单的服务。
     BillingController(BillingService billing) {
         this.billing = billing;
+    }
+
+    // 返回工作台的调用概况、入账趋势和近期调用。
+    @GetMapping(BillingConstants.OVERVIEW_PATH)
+    OverviewVO overview() {
+        return billing.overview();
     }
 
     // 接收应用、日期和状态筛选条件并返回用量记录。

@@ -21,6 +21,7 @@ import com.quotax.pojo.vo.BalanceVO;
 import com.quotax.pojo.vo.BillLineVO;
 import com.quotax.pojo.vo.CallVO;
 import com.quotax.pojo.vo.LedgerEntryVO;
+import com.quotax.pojo.vo.SpendingVO;
 import com.quotax.server.billing.BillingService;
 import com.quotax.server.gateway.CallService;
 import com.quotax.server.provider.MockProviderGateway;
@@ -171,6 +172,32 @@ class QuotaAcceptanceTest {
         assertThat(billing.generate(day.minusDays(1)).chargedPoints()).isEqualTo("0");
         assertThat(billing.preview().chargedPoints()).isEqualTo("18");
         assertThat(billing.lines(day)).extracting(BillLineVO::calledAt).containsExactly(START);
+    }
+
+    // 验证工作台分开统计发起日与入账日，排除释放流水并限制近期明细条数。
+    @Test
+    void overviewSeparatesCallsAndCharges() {
+        calls.submit(APP, ROUTE_SUMMARY, "pending", SUMMARY, Scenario.TIMEOUT_RECOVERY);
+        assertThat(billing.overview().pending()).isOne();
+        when(clock.instant()).thenReturn(START.plusSeconds(120));
+        var overnight = billing.overview();
+        assertThat(overnight.callsToday()).isZero();
+        assertThat(overnight.pending()).isOne();
+        assertThat(overnight.spending()).isEmpty();
+
+        recovery.recoverDueRequests();
+        calls.submit(APP, ROUTE_SUMMARY, "free", SUMMARY, Scenario.FREE_FAILURE);
+        for (int index = 0; index < 5; index++) {
+            calls.submit(APP, ROUTE_CLASSIFY, "classify-" + index, new ParametersDTO("工单", null));
+        }
+        var overview = billing.overview();
+        assertThat(overview.today()).isEqualTo(LocalDate.of(2026, 1, 2));
+        assertThat(overview.callsToday()).isEqualTo(6);
+        assertThat(overview.pending()).isZero();
+        assertThat(overview.recent()).hasSize(5);
+        assertThat(overview.spending()).containsExactly(new SpendingVO(overview.today(), APP.id(), "43"));
+        when(clock.instant()).thenReturn(START.plusSeconds(120).plusSeconds(30 * 86400L));
+        assertThat(billing.overview().spending()).isEmpty();
     }
 
     // AC-08、AC-09 核验重复出账、差异去重、草稿阻断及重建后发布。

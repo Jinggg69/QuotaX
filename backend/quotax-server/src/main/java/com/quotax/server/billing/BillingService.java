@@ -20,6 +20,8 @@ import com.quotax.pojo.vo.AppTotalVO;
 import com.quotax.pojo.vo.BillLineVO;
 import com.quotax.pojo.vo.BillVO;
 import com.quotax.pojo.vo.CallVO;
+import com.quotax.pojo.vo.OverviewVO;
+import com.quotax.pojo.vo.SpendingVO;
 import com.quotax.pojo.vo.UsageVO;
 import com.quotax.server.gateway.CallService;
 import com.quotax.server.cost.ModelCostService;
@@ -31,6 +33,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
@@ -55,12 +58,31 @@ public class BillingService {
         this.enabled = enabled;
     }
 
-    // 按应用、上海发起日及状态查询用量、成本与上游追踪信息，排除业务正文。
+    // 在同一只读快照内分别以发起日统计调用、以入账日汇总实扣。
+    @Transactional(readOnly = true)
+    public OverviewVO overview() {
+        LocalDate day = today();
+        long calls = mapper.countCalls(day.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant(),
+                day.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant());
+        long pending = mapper.countByStatus(CallVO.Status.PENDING_REVIEW.name());
+        var spending = mapper.spending(QuotaConstants.SHARED_ACCOUNT_ID, QuotaConstants.SETTLE_ACTION,
+                        day.minusDays(BillingConstants.OVERVIEW_DAYS - 1), day).stream()
+                .map(row -> new SpendingVO(row.bookDay(), row.appId(), row.chargedPoints().toPlainString()))
+                .toList();
+        return new OverviewVO(day, calls, pending, spending, usage(null, null, null, BillingConstants.RECENT_CALLS));
+    }
+
+    // 按应用、上海发起日及状态查询用量，限制管理台列表长度。
     public List<UsageVO> usage(String appId, LocalDate date, CallVO.Status status) {
+        return usage(appId, date, status, BillingConstants.USAGE_MAX_ROWS);
+    }
+
+    // 根据展示条数批量查询成本与上游追踪信息，排除业务正文。
+    private List<UsageVO> usage(String appId, LocalDate date, CallVO.Status status, int limit) {
         Instant from = date == null ? null : date.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant();
         Instant to = date == null ? null : date.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant();
         String app = appId == null || appId.isBlank() ? null : appId;
-        var calls = callService.findUsage(app, from, to, status, BillingConstants.USAGE_MAX_ROWS);
+        var calls = callService.findUsage(app, from, to, status, limit);
         var snapshots = costs.costs(calls);
         return calls.stream()
                 .map(call -> new UsageVO(call.appId(), call.routeCode(), call.createdAt(),

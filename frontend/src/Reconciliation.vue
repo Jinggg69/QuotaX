@@ -1,5 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import CopyValue from './CopyValue.vue'
+import Hint from './Hint.vue'
+import Icon from './Icon.vue'
+import Overlay from './Overlay.vue'
+import Pager from './Pager.vue'
+import { usePages } from './pagination'
+import { setOpen, refreshOpen } from './openDifferences'
 import { ApiError, errorMessage } from './api'
 import {
   actionDescription,
@@ -16,7 +24,9 @@ import {
   type ReconActionType,
 } from './reconciliation'
 
-const statusFilter = ref('')
+const query = useRoute().query
+const statusFilter = ref(query.status === 'OPEN' ? 'OPEN' : '')
+const rule = ref(String(query.rule || ''))
 const diffs = ref<Difference[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -36,23 +46,25 @@ const submitting = ref(false)
 const actionError = ref('')
 const actionNotice = ref('')
 
-const copiedKey = ref('')
-let copiedTimer: ReturnType<typeof setTimeout> | undefined
+const visibleDiffs = computed(() => rule.value ? diffs.value.filter(item => item.rule === rule.value) : diffs.value)
+const { page, size, rows, region, changePage } = usePages(visibleDiffs)
 
-const openCount = computed(() => diffs.value.filter(item => item.status === 'OPEN').length)
-const resolvedCount = computed(() => diffs.value.filter(item => item.status === 'RESOLVED').length)
+const openCount = computed(() => visibleDiffs.value.filter(item => item.status === 'OPEN').length)
+const resolvedCount = computed(() => visibleDiffs.value.filter(item => item.status === 'RESOLVED').length)
 
 // 按差异状态返回对应的徽章样式类名。
 function statusBadgeClass(status: string) {
   return status === 'RESOLVED' ? 'badge badge-success' : 'badge badge-warning'
 }
 
-// 加载符合当前状态筛选条件的对账差异列表。
+// 加载差异并同步导航待办数量，已解决列表不含未处理记录。
 async function loadDifferences() {
   loading.value = true
   error.value = ''
   try {
     diffs.value = await fetchDifferences(statusFilter.value)
+    if (statusFilter.value === 'RESOLVED') void refreshOpen()
+    else setOpen(diffs.value)
   } catch (failure) {
     error.value = errorMessage(failure)
   } finally {
@@ -72,10 +84,12 @@ async function runScan() {
     scanNotice.value = scanDate.value
       ? `已完成 ${scanDate.value} 对账扫描，当前待处理差异 ${open} 条。`
       : `已完成全量对账扫描，当前待处理差异 ${open} 条。`
+    setOpen(latest)
     if (statusFilter.value) {
       await loadDifferences()
     } else {
       diffs.value = latest
+      error.value = ''
     }
   } catch (failure) {
     scanError.value = errorMessage(failure)
@@ -142,39 +156,27 @@ async function submitAction() {
   }
 }
 
-// 复制关联证据编号，便于在流水、用量或账单页面定位追溯。
-async function copyEvidence(key: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    copiedKey.value = key
-    if (copiedTimer) clearTimeout(copiedTimer)
-    copiedTimer = setTimeout(() => { copiedKey.value = '' }, 1600)
-  } catch {
-    // 剪贴板不可用时静默忽略，用户仍可直接选中复制。
-  }
-}
-
-// 打开页面时加载当前全部对账差异。
+// 打开页面时根据工作台入口恢复待办筛选。
 onMounted(() => {
   void loadDifferences()
 })
 </script>
 
 <template>
-  <header class="page-title">
+  <header class="page-title panel-heading">
     <h1>对账待办</h1>
+    <button class="secondary" type="button" :disabled="loading || scanning" @click="loadDifferences">
+      <Icon name="refresh" :size="16" />刷新列表
+    </button>
   </header>
 
   <div class="quota-sections">
     <section class="panel" aria-labelledby="recon-scan-heading">
       <div class="panel-heading quota-heading">
         <h2 id="recon-scan-heading">对账总览与扫描</h2>
-        <button class="secondary" type="button" :disabled="loading || scanning" @click="loadDifferences">
-          刷新列表
-        </button>
       </div>
 
-      <dl class="balance-summary">
+      <dl v-if="!loading && !error" class="balance-summary">
         <div class="balance-available">
           <dt>待处理差异</dt>
           <dd><strong>{{ openCount }}</strong></dd>
@@ -185,14 +187,14 @@ onMounted(() => {
         </div>
         <div>
           <dt>当前列表总数</dt>
-          <dd><strong>{{ diffs.length }}</strong></dd>
+          <dd><strong>{{ visibleDiffs.length }}</strong></dd>
         </div>
       </dl>
 
       <form class="recon-toolbar" @submit.prevent="runScan">
         <div class="ledger-filter-field">
           <label for="recon-status">状态筛选</label>
-          <select id="recon-status" v-model="statusFilter" :disabled="loading" @change="loadDifferences">
+          <select id="recon-status" v-model="statusFilter" :disabled="loading || scanning" @change="loadDifferences">
             <option value="">全部状态</option>
             <option value="OPEN">待处理</option>
             <option value="RESOLVED">已解决</option>
@@ -202,10 +204,10 @@ onMounted(() => {
           <input v-model="scanDate" type="date" :disabled="scanning">
         </label>
         <div class="ledger-actions">
-          <button :disabled="scanning">{{ scanning ? '正在扫描…' : '立即对账' }}</button>
+          <button :disabled="scanning || loading">{{ scanning ? '正在扫描…' : '立即对账' }}</button>
+          <Hint text="核对通过且无阻断差异的草稿日账单会在扫描后自动发布为正式账单。" />
         </div>
       </form>
-      <p class="muted field-hint">核对通过且无阻断差异的草稿日账单会在扫描后自动发布为正式账单。</p>
       <p v-if="scanError" class="error sub-note" role="alert">{{ scanError }}</p>
       <div v-if="scanNotice" class="grant-receipt" role="status">
         <strong>扫描完成</strong>
@@ -217,14 +219,8 @@ onMounted(() => {
       </div>
     </section>
 
-    <section v-if="activeDiff && activeActionType" class="panel recon-action-panel" aria-labelledby="recon-action-heading">
-      <div class="panel-heading quota-heading">
-        <div class="heading-inline">
-          <h2 id="recon-action-heading">执行动作：{{ actionLabel(activeActionType) }}</h2>
-          <span class="badge badge-neutral">{{ ruleLabel(activeDiff.rule) }}</span>
-        </div>
-        <button class="quiet" type="button" :disabled="submitting" @click="closeAction">取消</button>
-      </div>
+    <Overlay v-if="activeDiff && activeActionType" :title="actionLabel(activeActionType)" :locked="submitting || !!pendingOperationId" @close="closeAction">
+      <h2>{{ ruleLabel(activeDiff.rule) }}</h2>
       <p class="muted">{{ actionDescription(activeActionType, activeDiff) }}</p>
       <p class="muted field-hint">
         差异编号 <code>{{ activeDiff.id }}</code> · 期望值 {{ formatMetricValue(activeDiff.expected) }} · 实际值 {{ formatMetricValue(activeDiff.actual) }}
@@ -261,51 +257,46 @@ onMounted(() => {
           <button class="secondary" type="button" :disabled="submitting" @click="closeAction">取消</button>
         </div>
       </form>
-    </section>
+    </Overlay>
 
     <section class="panel" aria-labelledby="recon-list-heading">
-      <h2 id="recon-list-heading">差异待办列表</h2>
+      <div class="panel-heading">
+        <h2 id="recon-list-heading">差异待办列表</h2>
+        <button v-if="rule" class="quiet" @click="rule = ''">{{ ruleLabel(rule) }} · 清除规则筛选</button>
+      </div>
+      <p v-if="diffs.length >= 200" class="muted field-hint">当前状态最多展示 200 条差异，待处理项优先。</p>
       <div aria-live="polite">
         <p v-if="loading" class="muted">正在加载对账差异…</p>
         <p v-else-if="error" class="error" role="alert">对账差异加载失败。{{ error }}</p>
-        <p v-else-if="!diffs.length" class="muted">暂无对账差异记录。</p>
-        <div v-else class="table-wrap ledger-table" tabindex="0" role="region" aria-label="差异待办列表">
-          <table aria-label="差异待办列表">
+        <p v-else-if="!visibleDiffs.length" class="empty">当前条件下没有对账差异。</p>
+        <div v-else ref="region" class="table-wrap ledger-table" tabindex="0" role="region" aria-label="差异待办列表">
+          <table class="records" aria-label="差异待办列表">
             <thead>
               <tr>
                 <th scope="col">规则</th>
                 <th scope="col">状态</th>
-                <th scope="col">期望值</th>
-                <th scope="col">实际值</th>
+                <th class="num" scope="col">期望值</th>
+                <th class="num" scope="col">实际值</th>
                 <th scope="col">关联证据</th>
                 <th scope="col">处理动作</th>
               </tr>
             </thead>
             <tbody>
               <tr
-                v-for="diff in diffs"
+                v-for="diff in rows"
                 :key="diff.id"
                 :class="{ 'row-selected': activeDiff?.id === diff.id }"
               >
-                <td><strong>{{ ruleLabel(diff.rule) }}</strong></td>
-                <td><span :class="statusBadgeClass(diff.status)">{{ diffStatusLabel(diff.status) }}</span></td>
-                <td class="ledger-points">{{ formatMetricValue(diff.expected) }}</td>
-                <td class="ledger-points">{{ formatMetricValue(diff.actual) }}</td>
-                <td class="evidence-col">
+                <td data-label="规则"><strong>{{ ruleLabel(diff.rule) }}</strong></td>
+                <td data-label="状态"><span :class="statusBadgeClass(diff.status)">{{ diffStatusLabel(diff.status) }}</span></td>
+                <td data-label="期望值" class="ledger-points">{{ formatMetricValue(diff.expected) }}</td>
+                <td data-label="实际值" class="ledger-points">{{ formatMetricValue(diff.actual) }}</td>
+                <td data-label="关联证据" class="evidence-col">
                   <div class="evidence-list">
-                    <span v-for="(eid, index) in diff.evidenceIds" :key="`${diff.id}-${index}`" class="trace-cell">
-                      <code>{{ eid }}</code>
-                      <button
-                        class="copy-btn"
-                        type="button"
-                        @click="copyEvidence(`${diff.id}-${index}`, eid)"
-                      >
-                        {{ copiedKey === `${diff.id}-${index}` ? '已复制' : '复制' }}
-                      </button>
-                    </span>
+                    <CopyValue v-for="(eid, index) in diff.evidenceIds" :key="index" :value="eid" label="证据编号" compact />
                   </div>
                 </td>
-                <td>
+                <td data-label="处理动作">
                   <div v-if="availableActions(diff).length" class="ledger-actions">
                     <button
                       v-for="actionType in availableActions(diff)"
@@ -323,7 +314,13 @@ onMounted(() => {
             </tbody>
           </table>
         </div>
+        <Pager v-if="!loading && !error" :page="page" :size="size" :total="visibleDiffs.length" @change="changePage" />
       </div>
     </section>
   </div>
 </template>
+
+<style scoped>
+.evidence-col { max-width: 17rem; }
+@container (max-width: 715px) { .records td.evidence-col { max-width: none; } }
+</style>

@@ -1,34 +1,40 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from './api'
 import {
-  callStatusLabel,
   callStatusOptions,
   fetchUsage,
-  formatShanghaiTime,
-  routeLabel,
   type UsageRecord,
 } from './billing'
-import CostAmount from './CostAmount.vue'
+import { useRoute, useRouter } from 'vue-router'
+import UsageTable from './UsageTable.vue'
+import FilterBar from './FilterBar.vue'
+import Hint from './Hint.vue'
 import LedgerTable from './LedgerTable.vue'
-import { fetchLedger, formatPoints, type LedgerEntry } from './quota'
+import { fetchLedger, type LedgerEntry } from './quota'
 
-const activeTab = ref<'ledger' | 'usage'>('ledger')
+const route = useRoute()
+const router = useRouter()
+const activeTab = computed(() => route.query.tab === 'usage' ? 'usage' : 'ledger')
 
 const apps = ref<{ id: string; name: string }[]>([])
 const appsError = ref('')
 
-const appId = ref('')
-const date = ref('')
+const appId = ref(activeTab.value === 'ledger' ? String(route.query.appId || '') : '')
+const date = ref(activeTab.value === 'ledger' ? String(route.query.date || '') : '')
+const appliedLedger = ref({ appId: appId.value, date: date.value })
 const entries = ref<LedgerEntry[]>([])
-const loading = ref(true)
+const loading = ref(false)
+let ledgerStarted = false
 const error = ref('')
 
-const usageAppId = ref('')
-const usageDate = ref('')
-const usageStatus = ref('')
+const usageAppId = ref(activeTab.value === 'usage' ? String(route.query.appId || '') : '')
+const usageDate = ref(activeTab.value === 'usage' ? String(route.query.date || '') : '')
+const usageStatus = ref(callStatusOptions.find(item => item.value === route.query.status)?.value || '')
+const appliedUsage = ref({ appId: usageAppId.value, date: usageDate.value, status: usageStatus.value })
 const usageList = ref<UsageRecord[]>([])
-const usageLoading = ref(true)
+const usageLoading = ref(false)
+let usageStarted = false
 const usageError = ref('')
 
 const appNames = computed(() => new Map(apps.value.map(app => [app.id, app.name])))
@@ -36,20 +42,6 @@ const appNames = computed(() => new Map(apps.value.map(app => [app.id, app.name]
 // 将应用 ID 解析为可读应用名，缺失时回退显示原 ID。
 function appName(id: string) {
   return appNames.value.get(id) ?? id
-}
-
-// 按调用状态返回对应的徽章样式类名。
-function callBadgeClass(status: string) {
-  if (status === 'SETTLED') return 'badge badge-success'
-  if (status === 'PENDING_REVIEW') return 'badge badge-warning'
-  if (status === 'RELEASED') return 'badge badge-danger'
-  return 'badge badge-neutral'
-}
-
-// 格式化单笔调用的输入与输出 Token 用量，缺失的计量值以占位符展示。
-function formatTokens(input: number | null, output: number | null) {
-  if (input === null && output === null) return '—'
-  return `${input ?? '—'} / ${output ?? '—'}`
 }
 
 // 获取应用选项，失败时仍允许按日期和状态筛选流水与用量。
@@ -61,8 +53,25 @@ async function loadApps() {
   }
 }
 
+// 将当前页签已提交的条件写入地址，区分调用发起日和流水入账日。
+function saveQuery(tab: 'ledger' | 'usage') {
+  const filters = tab === 'ledger' ? appliedLedger.value : appliedUsage.value
+  const query = Object.fromEntries(Object.entries(filters).filter(([, value]) => value))
+  void router.replace({ query: { ...query, tab } })
+}
+
+// 左右键在两个页签之间切换，焦点和当前查询视图保持一致。
+function switchTab() {
+  const next = activeTab.value === 'usage' ? 'ledger' : 'usage'
+  document.getElementById('tab-' + next)?.focus()
+  saveQuery(next)
+}
+
 // 使用已填写的应用和入账日期条件查询额度流水。
 async function loadLedger() {
+  appliedLedger.value = { appId: appId.value, date: date.value }
+  if (ledgerStarted) saveQuery('ledger')
+  ledgerStarted = true
   loading.value = true
   error.value = ''
   try {
@@ -83,6 +92,9 @@ function resetFilters() {
 
 // 使用应用、调用发起日和状态条件查询调用用量。
 async function loadUsage() {
+  appliedUsage.value = { appId: usageAppId.value, date: usageDate.value, status: usageStatus.value }
+  if (usageStarted) saveQuery('usage')
+  usageStarted = true
   usageLoading.value = true
   usageError.value = ''
   try {
@@ -102,12 +114,14 @@ function resetUsageFilters() {
   return loadUsage()
 }
 
-// 打开页面时加载应用选项、额度流水和调用用量。
-onMounted(() => {
-  void loadApps()
-  void loadLedger()
-  void loadUsage()
-})
+// 只加载当前可见的列表，避免查询调用时同时拉取所有额度流水。
+watch(activeTab, tab => {
+  if (tab === 'usage' && !usageStarted) void loadUsage()
+  if (tab === 'ledger' && !ledgerStarted) void loadLedger()
+}, { immediate: true })
+
+// 加载应用下拉选项和表格名称。
+onMounted(loadApps)
 </script>
 
 <template>
@@ -115,7 +129,8 @@ onMounted(() => {
     <h1>用量与流水</h1>
   </header>
 
-  <div class="tab-bar" role="tablist" aria-label="用量与流水视图">
+  <div class="tab-bar" role="tablist" aria-label="用量与流水视图"
+    @keydown.left.prevent="switchTab" @keydown.right.prevent="switchTab">
     <button
       id="tab-ledger"
       type="button"
@@ -123,7 +138,8 @@ onMounted(() => {
       class="tab-btn"
       :aria-selected="activeTab === 'ledger'"
       aria-controls="panel-ledger"
-      @click="activeTab = 'ledger'"
+      :tabindex="activeTab === 'ledger' ? 0 : -1"
+      @click="saveQuery('ledger')"
     >
       额度流水
     </button>
@@ -134,7 +150,8 @@ onMounted(() => {
       class="tab-btn"
       :aria-selected="activeTab === 'usage'"
       aria-controls="panel-usage"
-      @click="activeTab = 'usage'"
+      :tabindex="activeTab === 'usage' ? 0 : -1"
+      @click="saveQuery('usage')"
     >
       调用用量
     </button>
@@ -149,29 +166,31 @@ onMounted(() => {
     role="tabpanel"
     aria-labelledby="tab-ledger"
   >
-    <h2>额度流水</h2>
-    <form class="ledger-filters" @submit.prevent="loadLedger">
-      <div class="ledger-filter-field">
-        <label for="ledger-app">应用</label>
-        <select id="ledger-app" v-model="appId" :disabled="loading || !!appsError">
-          <option value="">全部记录</option>
-          <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
-        </select>
-      </div>
-      <label>入账日期（按结算/操作入账日）
-        <input v-model="date" type="date" :disabled="loading">
-      </label>
-      <div class="ledger-actions">
-        <button :disabled="loading">查询流水</button>
-        <button class="secondary" type="button" :disabled="loading || (!appId && !date)" @click="resetFilters">
-          重置条件
-        </button>
-      </div>
-    </form>
+    <FilterBar :summary="[appliedLedger.appId ? appName(appliedLedger.appId) : '全部记录', appliedLedger.date].filter(Boolean).join(' · ')">
+      <form class="ledger-filters" @submit.prevent="loadLedger">
+        <div class="ledger-filter-field">
+          <label for="ledger-app">应用</label>
+          <select id="ledger-app" v-model="appId" :disabled="loading || !!appsError">
+            <option value="">全部记录</option>
+            <option v-if="appId && !appNames.has(appId)" :value="appId">{{ appId }}</option>
+            <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
+          </select>
+        </div>
+        <label>入账日期（上海）
+          <input v-model="date" type="date" :disabled="loading">
+        </label>
+        <div class="ledger-actions">
+          <button :disabled="loading">查询流水</button>
+          <button class="secondary" type="button" :disabled="loading || (!appId && !date)" @click="resetFilters">
+            重置条件
+          </button>
+        </div>
+      </form>
+    </FilterBar>
     <div aria-live="polite">
       <p v-if="loading" class="muted">正在加载额度流水…</p>
       <p v-else-if="error" class="error" role="alert">额度流水加载失败。{{ error }}</p>
-      <p v-else-if="entries.length === 0" class="muted">暂无符合条件的流水</p>
+      <p v-else-if="entries.length === 0" class="empty">暂无符合条件的流水</p>
       <LedgerTable v-else :entries="entries" />
     </div>
   </section>
@@ -183,90 +202,49 @@ onMounted(() => {
     role="tabpanel"
     aria-labelledby="tab-usage"
   >
-    <div class="panel-heading"><h2>调用用量</h2><RouterLink to="/model-costs">查看每日模型成本</RouterLink></div>
-    <form class="usage-filters" @submit.prevent="loadUsage">
-      <div class="ledger-filter-field">
-        <label for="usage-app">应用</label>
-        <select id="usage-app" v-model="usageAppId" :disabled="usageLoading || !!appsError">
-          <option value="">全部应用</option>
-          <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
-        </select>
-      </div>
-      <label>日期（按调用发起日）
-        <input v-model="usageDate" type="date" :disabled="usageLoading">
-      </label>
-      <div class="ledger-filter-field">
-        <label for="usage-status">状态</label>
-        <select id="usage-status" v-model="usageStatus" :disabled="usageLoading">
-          <option value="">全部状态</option>
-          <option v-for="item in callStatusOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
-        </select>
-      </div>
-      <div class="ledger-actions">
-        <button :disabled="usageLoading">查询用量</button>
-        <button
-          class="secondary"
-          type="button"
-          :disabled="usageLoading || (!usageAppId && !usageDate && !usageStatus)"
-          @click="resetUsageFilters"
-        >
-          重置条件
-        </button>
-      </div>
-    </form>
-    <p class="muted field-hint">日期按上海时间的调用发起日筛选，与日账单按结算入账日统计不同。</p>
+    <FilterBar :summary="[appliedUsage.appId ? appName(appliedUsage.appId) : '全部应用', appliedUsage.date,
+      callStatusOptions.find(item => item.value === appliedUsage.status)?.label].filter(Boolean).join(' · ')">
+      <form class="usage-filters" @submit.prevent="loadUsage">
+        <div class="ledger-filter-field">
+          <label for="usage-app">应用</label>
+          <select id="usage-app" v-model="usageAppId" :disabled="usageLoading || !!appsError">
+            <option value="">全部应用</option>
+            <option v-if="usageAppId && !appNames.has(usageAppId)" :value="usageAppId">{{ usageAppId }}</option>
+            <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
+          </select>
+        </div>
+        <label><span class="label-inline">发起日期（上海）<Hint text="按调用发起日筛选；日账单按结算入账日统计。" /></span>
+          <input v-model="usageDate" type="date" :disabled="usageLoading">
+        </label>
+        <div class="ledger-filter-field">
+          <label for="usage-status">状态</label>
+          <select id="usage-status" v-model="usageStatus" :disabled="usageLoading">
+            <option value="">全部状态</option>
+            <option v-for="item in callStatusOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+          </select>
+        </div>
+        <div class="ledger-actions">
+          <button :disabled="usageLoading">查询用量</button>
+          <button
+            class="secondary"
+            type="button"
+            :disabled="usageLoading || (!usageAppId && !usageDate && !usageStatus)"
+            @click="resetUsageFilters"
+          >
+            重置条件
+          </button>
+        </div>
+      </form>
+    </FilterBar>
+    <div class="panel-heading usage-meta">
+      <p v-if="usageList.length >= 200" class="muted field-hint">最多显示最近 200 笔。</p>
+      <RouterLink class="quota-link" :to="{ path: '/model-costs', query: { appId: appliedUsage.appId, date: appliedUsage.date } }">查看每日模型成本</RouterLink>
+    </div>
     <div aria-live="polite" class="sub-table">
       <p v-if="usageLoading" class="muted">正在加载调用用量…</p>
       <p v-else-if="usageError" class="error" role="alert">调用用量加载失败。{{ usageError }}</p>
-      <p v-else-if="usageList.length === 0" class="muted">暂无符合条件的调用记录</p>
-      <div v-else class="table-wrap ledger-table" tabindex="0" role="region" aria-label="调用用量">
-        <table aria-label="调用用量">
-          <thead>
-            <tr>
-              <th scope="col">请求号</th>
-              <th scope="col">应用</th>
-              <th scope="col">路由与计价</th>
-              <th scope="col">发起时间（上海）</th>
-              <th scope="col">状态</th>
-              <th scope="col">用量（入 / 出 Token）</th>
-              <th scope="col">预占 / 实扣（点）</th>
-              <th scope="col">缓存命中 / 未命中</th>
-              <th scope="col">估算费用（元）</th>
-              <th scope="col">流水与说明</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in usageList" :key="item.call.requestId">
-              <td class="ledger-reference"><code>{{ item.call.requestId }}</code></td>
-              <td>{{ appName(item.appId) }}</td>
-              <td>
-                {{ routeLabel(item.routeCode) }}
-                <div class="muted">{{ item.upstreamModel || item.modelName || '本地模拟' }}</div>
-                <div v-if="item.latencyMs != null" class="muted">
-                  {{ item.latencyMs }} ms{{ item.finishReason ? ' · ' + item.finishReason : '' }}
-                </div>
-              </td>
-              <td><time :datetime="item.calledAt">{{ formatShanghaiTime(item.calledAt) }}</time></td>
-              <td><span :class="callBadgeClass(item.call.status)">{{ callStatusLabel(item.call.status) }}</span></td>
-              <td class="ledger-points">{{ formatTokens(item.call.inputTokens, item.call.outputTokens) }}</td>
-              <td class="ledger-points">
-                <span>{{ formatPoints(item.call.reservedPoints) }}</span> /
-                <strong>{{ item.call.chargedPoints === null ? '—' : formatPoints(item.call.chargedPoints) }}</strong>
-              </td>
-              <td class="ledger-reference">
-                {{ item.cost ? formatTokens(item.cost.cacheHit, item.cost.cacheMiss) : '—' }}
-              </td>
-              <td><CostAmount v-if="item.cost" :cost="item.cost" /><span v-else>—</span></td>
-              <td class="ledger-reference">
-                <code v-if="item.call.settlementLedgerId">{{ item.call.settlementLedgerId }}</code>
-                <span v-if="item.upstreamResponseId" class="muted">上游响应 <code>{{ item.upstreamResponseId }}</code></span>
-                <span v-if="item.call.reason" class="muted">{{ item.call.reason }}</span>
-                <span v-if="!item.call.settlementLedgerId && !item.call.reason" class="muted">—</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <p v-else-if="usageList.length === 0" class="empty">暂无符合条件的调用记录</p>
+      <UsageTable v-else :items="usageList" :names="appNames" />
     </div>
   </section>
 </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, ApiError, errorMessage } from './api'
-import { callStatusLabel, routeLabel, type CallRecord } from './billing'
+import { callBadgeClass, callStatusLabel, routeLabel, type CallRecord } from './billing'
 import {
   demoPresets,
   demoScenarios,
@@ -14,6 +14,11 @@ import {
   type DemoScenario,
 } from './demo'
 import { formatPoints, type Balance } from './quota'
+import { setQuotaBalance } from './quotaState'
+
+import CopyValue from './CopyValue.vue'
+import Hint from './Hint.vue'
+import Icon from './Icon.vue'
 
 interface DemoHistoryItem {
   appId: string
@@ -63,14 +68,6 @@ function appName(id: string) {
   return appNames.value.get(id) ?? id
 }
 
-// 按调用状态返回对应的徽章样式类名。
-function callBadgeClass(status: string) {
-  if (status === 'SETTLED') return 'badge badge-success'
-  if (status === 'PENDING_REVIEW') return 'badge badge-warning'
-  if (status === 'RELEASED') return 'badge badge-danger'
-  return 'badge badge-neutral'
-}
-
 // 切换路由为按次分类时，自动关闭仅摘要路由支持的超预占场景。
 watch(routeCode, next => {
   if (next === 'classify' && scenario.value === 'OVER_CAP') {
@@ -98,6 +95,7 @@ async function loadBalance() {
   balanceError.value = ''
   try {
     balance.value = await api<Balance>('/quota')
+    setQuotaBalance(balance.value)
   } catch (failure) {
     balanceError.value = errorMessage(failure)
   } finally {
@@ -201,49 +199,48 @@ onMounted(() => {
 </script>
 
 <template>
-  <header class="page-title">
-    <h1>调用演示</h1>
+  <header class="page-title panel-heading">
+    <div class="heading-inline"><h1>调用演示</h1><span class="badge badge-neutral">本地模拟</span></div>
+    <div class="ledger-actions">
+      <RouterLink to="/quota" class="quota-link">发放额度</RouterLink>
+      <button class="secondary" type="button" :disabled="balanceLoading || submitting" @click="loadBalance">
+        <Icon name="refresh" :size="16" />刷新余额
+      </button>
+    </div>
   </header>
 
-  <div class="quota-sections">
-    <section class="panel" aria-labelledby="demo-balance-heading">
-      <div class="panel-heading quota-heading">
-        <h2 id="demo-balance-heading">当前共享额度</h2>
-        <div class="ledger-actions">
-          <RouterLink to="/" class="quota-link">前往发放额度</RouterLink>
-          <button class="secondary" type="button" :disabled="balanceLoading || submitting" @click="loadBalance">
-            刷新余额
-          </button>
+  <div class="balance-strip" aria-live="polite">
+    <p v-if="balanceLoading" class="muted">正在读取余额…</p>
+    <p v-else-if="balanceError" class="error" role="alert">余额读取失败。{{ balanceError }}</p>
+    <template v-else-if="balance">
+      <dl class="balance-summary demo-balance">
+        <div class="balance-available">
+          <dt>可用额度（点）</dt>
+          <dd><strong :style="{ '--digits': balance.available.length }">{{ formatPoints(balance.available) }}</strong></dd>
         </div>
-      </div>
-      <div aria-live="polite">
-        <p v-if="balanceLoading" class="muted">正在读取余额…</p>
-        <p v-else-if="balanceError" class="error" role="alert">余额读取失败。{{ balanceError }}</p>
-        <dl v-else-if="balance" class="balance-summary">
-          <div class="balance-available">
-            <dt>可用额度（点）</dt>
-            <dd><strong>{{ formatPoints(balance.available) }}</strong></dd>
-          </div>
-          <div>
-            <dt>冻结额度（点）</dt>
-            <dd><strong>{{ formatPoints(balance.held) }}</strong></dd>
-          </div>
-          <div>
-            <dt>余额版本</dt>
-            <dd><strong>{{ formatPoints(balance.version) }}</strong></dd>
-          </div>
-        </dl>
-      </div>
-    </section>
+        <div>
+          <dt>冻结额度（点）</dt>
+          <dd><strong :style="{ '--digits': balance.held.length }">{{ formatPoints(balance.held) }}</strong></dd>
+        </div>
+      </dl>
+      <span class="muted version-note">余额版本 {{ formatPoints(balance.version) }}</span>
+    </template>
+  </div>
 
+  <div class="quota-sections">
     <section class="panel" aria-labelledby="demo-presets-heading">
-      <h2 id="demo-presets-heading">快捷演示脚本</h2>
+      <div class="panel-heading">
+        <h2 id="demo-presets-heading">快捷场景</h2>
+        <span class="muted" style="font-size:.8rem">选择后自动填充下方参数</span>
+      </div>
       <div class="preset-grid">
         <button
           v-for="preset in demoPresets"
           :key="preset.id"
           type="button"
           class="secondary preset-btn"
+          :title="preset.caseId"
+          :aria-pressed="routeCode === preset.routeCode && scenario === preset.scenario"
           :disabled="submitting"
           @click="applyPreset(preset)"
         >
@@ -294,7 +291,7 @@ onMounted(() => {
         </div>
 
         <div class="demo-key-row">
-          <label>请求号（Idempotency-Key，同键重试可验证幂等）
+          <label><span class="label-inline">请求号<Hint text="即 Idempotency-Key，同键重试可验证幂等。" /></span>
             <input v-model="requestKey" maxlength="128" :disabled="submitting" required>
           </label>
           <button class="secondary" type="button" :disabled="submitting" @click="regenerateKey">
@@ -311,15 +308,6 @@ onMounted(() => {
           </label>
         </div>
 
-        <p class="muted field-hint">
-          <template v-if="estimatedReserve !== null">
-            预计本次预占 <strong>{{ formatPoints(estimatedReserve) }} 点</strong>
-            <template v-if="routeCode === 'summary'">（输入字符数 × 1 + 最大输出 Token × 2）</template>
-            <template v-else>（按次固定单价）</template>
-          </template>
-          <template v-else>请输入合法文本与输出上限以预览预占点数。</template>
-        </p>
-
         <p v-if="demoDisabled" class="error" role="alert">
           后端未开启演示模式（{{ callError }}）。请在启动后端时设置环境变量 <code>QUOTAX_DEMO_ENABLED=true</code> 后重试。
         </p>
@@ -329,11 +317,16 @@ onMounted(() => {
           <button :disabled="submitting || !apps.length">
             {{ submitting ? '正在调用…' : '发起演示调用' }}
           </button>
+          <span v-if="estimatedReserve !== null" class="muted est-note">
+            预计预占 <strong>{{ formatPoints(estimatedReserve) }} 点</strong>
+            <Hint :text="routeCode === 'summary' ? '输入字符数 × 1 + 最大输出 Token × 2' : '按次固定单价'" />
+          </span>
+          <span v-else class="muted est-note">请输入合法文本与输出上限以预览预占点数。</span>
         </div>
       </form>
     </section>
 
-    <section v-if="latest" class="panel recon-action-panel" aria-labelledby="demo-result-heading">
+    <section v-if="latest" class="panel" aria-labelledby="demo-result-heading">
       <div class="panel-heading quota-heading">
         <div class="heading-inline">
           <h2 id="demo-result-heading">最近一次调用结果</h2>
@@ -348,11 +341,11 @@ onMounted(() => {
       <dl class="demo-result-grid">
         <div>
           <dt>请求号（requestId）</dt>
-          <dd><code>{{ latest.call.requestId }}</code></dd>
+          <dd><CopyValue :value="latest.call.requestId" label="请求号" /></dd>
         </div>
         <div>
           <dt>幂等键</dt>
-          <dd><code>{{ latest.call.idempotencyKey }}</code></dd>
+          <dd><CopyValue :value="latest.call.idempotencyKey" label="幂等键" /></dd>
         </div>
         <div>
           <dt>预占 / 实扣（点）</dt>
@@ -371,7 +364,7 @@ onMounted(() => {
         </div>
         <div v-if="latest.call.settlementLedgerId">
           <dt>结算/释放流水号</dt>
-          <dd><code>{{ latest.call.settlementLedgerId }}</code></dd>
+          <dd><CopyValue :value="latest.call.settlementLedgerId" label="流水号" /></dd>
         </div>
         <div v-if="latest.call.result">
           <dt>模拟业务结果</dt>
@@ -390,7 +383,7 @@ onMounted(() => {
         <span v-else-if="latest.call.status === 'PENDING_REVIEW'" class="muted">
           后台恢复任务默认每 30 秒核验回执并自动结算，稍后可在用量与流水查看最新状态。
         </span>
-        <RouterLink to="/usage" class="quota-link">查看用量与流水</RouterLink>
+        <RouterLink to="/usage?tab=usage" class="quota-link">查看用量与流水</RouterLink>
         <RouterLink to="/statements" class="quota-link">查看今日账单预览</RouterLink>
       </div>
     </section>
@@ -398,28 +391,28 @@ onMounted(() => {
     <section v-if="history.length" class="panel" aria-labelledby="demo-history-heading">
       <h2 id="demo-history-heading">本次会话调用记录</h2>
       <div class="table-wrap ledger-table" tabindex="0" role="region" aria-label="本次会话调用记录">
-        <table aria-label="本次会话调用记录">
+        <table class="records" aria-label="本次会话调用记录">
           <thead>
             <tr>
               <th scope="col">应用</th>
               <th scope="col">场景</th>
               <th scope="col">幂等键</th>
               <th scope="col">状态</th>
-              <th scope="col">预占 / 实扣（点）</th>
+              <th class="num" scope="col">预占 / 实扣（点）</th>
               <th scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(item, idx) in history" :key="`${item.call.requestId}-${idx}`">
-              <td>{{ appName(item.appId) }}</td>
-              <td>{{ scenarioLabel(item.scenario) }}</td>
-              <td class="ledger-reference"><code>{{ item.call.idempotencyKey }}</code></td>
-              <td><span :class="callBadgeClass(item.call.status)">{{ callStatusLabel(item.call.status) }}</span></td>
-              <td class="ledger-points">
+              <td data-label="应用">{{ appName(item.appId) }}</td>
+              <td data-label="场景">{{ scenarioLabel(item.scenario) }}</td>
+              <td data-label="幂等键"><CopyValue :value="item.call.idempotencyKey" label="幂等键" compact /></td>
+              <td data-label="状态"><span :class="callBadgeClass(item.call.status)">{{ callStatusLabel(item.call.status) }}</span></td>
+              <td data-label="预占 / 实扣（点）" class="ledger-points">
                 <span>{{ formatPoints(item.call.reservedPoints) }}</span> /
                 <strong>{{ item.call.chargedPoints === null ? '—' : formatPoints(item.call.chargedPoints) }}</strong>
               </td>
-              <td>
+              <td data-label="操作">
                 <button class="quiet" type="button" @click="replayWithSameKey(item)">同键重试</button>
               </td>
             </tr>
@@ -429,3 +422,18 @@ onMounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.balance-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; padding-bottom: 1.25rem; margin-bottom: var(--gap); border-bottom: 1px solid var(--line); }
+.version-note { font-size: .8rem; }
+.preset-btn[aria-pressed=true] { border-color: var(--accent); background: var(--selected); }
+.est-note { font-size: .84rem; display: inline-flex; align-items: center; }
+.est-note strong { color: var(--text); margin-inline: .2rem; }
+@media (min-width: 701px) {
+  .demo-balance { grid-template-columns: repeat(2, minmax(11rem, auto)); }
+}
+@media (max-width: 700px) {
+  .demo-balance { width: 100%; }
+  .demo-balance div { grid-column: 1 / -1; }
+}
+</style>

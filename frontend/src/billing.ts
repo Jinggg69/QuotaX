@@ -161,3 +161,20 @@ export function statementStatusLabel(status: string) {
 export function sumBillCalls(bill: Bill) {
   return bill.applications.reduce((sum, item) => sum + item.count, 0)
 }
+
+const shortShanghai = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit',
+  minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+
+// 表格中将上海时间压缩为单行，完整时间保留在详情和悬浮提示中。
+export function shortTime(value: string) {
+  return shortShanghai.format(new Date(value))
+}
+
+// 在用量列表、工作台和演示回执中统一显示调用状态。
+export function callBadgeClass(status: string) {
+  if (status === 'SETTLED') return 'badge badge-success'
+  if (status === 'PENDING_REVIEW') return 'badge badge-warning'
+  return 'badge badge-neutral'
+}

@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from './api'
 import { formatShanghaiTime, shanghaiToday } from './billing'
-import { decimal, fetchCosts, fetchPrices, type CostReport, type ModelPrice } from './cost'
+import { decimal, fetchCosts, fetchPrices, money, type CostReport, type ModelPrice } from './cost'
 import CostAmount from './CostAmount.vue'
+import FilterBar from './FilterBar.vue'
+import Hint from './Hint.vue'
+import CopyValue from './CopyValue.vue'
+import Pager from './Pager.vue'
+import { revealPage } from './pagination'
 import ModelPrices from './ModelPrices.vue'
 import { formatPoints } from './quota'
 
@@ -21,6 +26,7 @@ const appNames = computed(() => new Map(apps.value.map(app => [app.id, app.name]
 const prices = ref<ModelPrice[]>([])
 const models = computed(() => [...new Set(prices.value.map(p => p.modelName))])
 const page = ref(1)
+const region = ref<HTMLElement>()
 const report = ref<CostReport>()
 const summary = computed(() => report.value?.summary)
 const loading = ref(false)
@@ -40,6 +46,10 @@ async function load(pageNumber?: number) {
     report.value = undefined
     error.value = errorMessage(failure)
   } finally { loading.value = false }
+  if (pageNumber && report.value) {
+    await nextTick()
+    revealPage(region.value)
+  }
 }
 
 // 发布后刷新价格版本与模型筛选项。
@@ -67,59 +77,60 @@ onMounted(async () => {
   <p v-if="priceError" class="error" role="alert">价格加载失败。{{ priceError }} <button class="quiet" @click="loadPrices">重试</button></p>
   <section v-if="tab === 'report'" class="panel">
     <p v-if="optionsError" class="error">应用选项加载失败。{{ optionsError }}</p>
-    <form class="usage-filters" @submit.prevent="load()">
-      <label>调用日期（上海）<input v-model="filters.date" type="date" required :disabled="loading"></label>
-      <label>应用
-        <select v-model="filters.appId" :disabled="loading">
-          <option value="">全部应用</option>
-          <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
-        </select>
-      </label>
-      <label>请求模型
-        <select v-model="filters.modelName" :disabled="loading">
-          <option value="">全部模型</option>
-          <option v-for="model in models" :key="model">{{ model }}</option>
-        </select>
-      </label>
-      <div class="ledger-actions"><button :disabled="loading">查询成本</button></div>
-    </form>
+    <FilterBar :summary="[applied.date, appNames.get(applied.appId) || applied.appId, applied.modelName].filter(Boolean).join(' · ')">
+      <form class="usage-filters" @submit.prevent="load()">
+        <label>调用日期（上海）<input v-model="filters.date" type="date" required :disabled="loading"></label>
+        <label>应用
+          <select v-model="filters.appId" :disabled="loading">
+            <option value="">全部应用</option>
+            <option v-if="filters.appId && !appNames.has(filters.appId)" :value="filters.appId">{{ filters.appId }}</option>
+            <option v-for="app in apps" :key="app.id" :value="app.id">{{ app.name }}</option>
+          </select>
+        </label>
+        <label>请求模型
+          <select v-model="filters.modelName" :disabled="loading">
+            <option value="">全部模型</option>
+            <option v-if="filters.modelName && !models.includes(filters.modelName)">{{ filters.modelName }}</option>
+            <option v-for="model in models" :key="model">{{ model }}</option>
+          </select>
+        </label>
+        <div class="ledger-actions"><button :disabled="loading">查询成本</button></div>
+      </form>
+    </FilterBar>
     <div aria-live="polite">
       <p v-if="loading" class="muted">正在查询成本…</p>
       <p v-else-if="error" class="error" role="alert">{{ error }}</p>
       <template v-else-if="report && summary">
         <div class="cost-total">
-          <div>DeepSeek 估算费用（元）<strong>{{ decimal(summary.estimatedCny) }}</strong></div>
+          <div><span class="label-inline">DeepSeek 估算费用（元）<Hint text="仅汇总已结算且计量完整的调用。" /></span><strong :title="summary.estimatedCny === null ? undefined : '¥' + decimal(summary.estimatedCny)">{{ summary.estimatedCny === null ? '—' : money(summary.estimatedCny) }}</strong></div>
           <div class="coverage">
             <p>{{ applied.date }} · {{ appNames.get(applied.appId) || applied.appId || '全部应用' }} · {{ applied.modelName || '全部模型' }}</p>
             <p>共 {{ summary.total }} 笔　已估算 {{ summary.estimated }}　依据不足 {{ summary.missing }}　待核验 {{ summary.pending }}</p>
           </div>
         </div>
-        <p class="muted field-hint">仅汇总已结算且计量完整的调用。金额按供应商单价估算，最终费用以 DeepSeek 账单为准。</p>
         <p v-if="!summary.total" class="empty muted">当天没有匹配的 DeepSeek 调用。可更换日期或应用，本地模拟调用不计入成本。</p>
         <template v-else>
-          <div class="table-wrap cost-table" tabindex="0" role="region" aria-label="模型成本明细">
-            <table>
+          <div ref="region" class="table-wrap cost-table" tabindex="0" role="region" aria-label="模型成本明细">
+            <table class="records">
               <thead><tr>
-                <th>发起时间 / 请求号</th><th>应用 / 模型</th><th>输入 / 输出（Token）</th>
-                <th>缓存命中 / 未命中</th><th>实扣（点）</th><th>估算费用（元）</th>
+                <th>发起时间 / 请求号</th><th>应用 / 模型</th><th class="num">输入 / 输出（Token）</th>
+                <th class="num">缓存命中 / 未命中</th><th class="num">实扣（点）</th><th class="num">估算费用（元）</th>
               </tr></thead>
               <tbody>
                 <tr v-for="row in report.records" :key="row.requestId">
-                  <td class="ledger-reference">{{ formatShanghaiTime(row.calledAt) }}<code>{{ row.requestId }}</code></td>
-                  <td class="ledger-reference">{{ appNames.get(row.appId) || row.appId }}<p class="muted">{{ row.upstreamModel || row.modelName }}</p></td>
-                  <td>{{ row.inputTokens ?? '—' }} / {{ row.outputTokens ?? '—' }}</td>
-                  <td>{{ row.cacheHit ?? '—' }} / {{ row.cacheMiss ?? '—' }}</td>
-                  <td>{{ row.chargedPoints === null ? '—' : formatPoints(row.chargedPoints) }}</td>
-                  <td><CostAmount :cost="row" /></td>
+                  <td data-label="发起时间 / 请求号">
+                    <div>{{ formatShanghaiTime(row.calledAt) }}<br><CopyValue :value="row.requestId" label="请求号" compact /></div>
+                  </td>
+                  <td data-label="应用 / 模型" class="ledger-reference"><div>{{ appNames.get(row.appId) || row.appId }}<p class="muted">{{ row.upstreamModel || row.modelName }}</p></div></td>
+                  <td data-label="输入 / 输出（Token）" class="num">{{ row.inputTokens ?? '—' }} / {{ row.outputTokens ?? '—' }}</td>
+                  <td data-label="缓存命中 / 未命中" class="num">{{ row.cacheHit ?? '—' }} / {{ row.cacheMiss ?? '—' }}</td>
+                  <td data-label="实扣（点）" class="num">{{ row.chargedPoints === null ? '—' : formatPoints(row.chargedPoints) }}</td>
+                  <td data-label="估算费用（元）" class="num"><CostAmount :cost="row" /></td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <div v-if="summary.total > report.pageSize" class="pager">
-            <button class="quiet" :disabled="page === 1" @click="load(page - 1)">上一页</button>
-            第 {{ page }} / {{ Math.ceil(summary.total / report.pageSize) }} 页
-            <button class="quiet" :disabled="page * report.pageSize >= summary.total" @click="load(page + 1)">下一页</button>
-          </div>
+          <Pager :page="page" :size="report.pageSize" :total="summary.total" @change="load" />
         </template>
       </template>
     </div>
@@ -134,7 +145,12 @@ onMounted(async () => {
 .coverage p + p { color: var(--text); margin-top: .45rem; }
 .empty { margin: 2rem 0; }
 .cost-table { margin-top: 1.25rem; font-size: .9rem; font-variant-numeric: tabular-nums; }
-.cost-table code { display: block; margin-top: .3rem; color: var(--muted); }
-.cost-table td { vertical-align: top; padding-block: .9rem; }
-.pager { display: flex; align-items: center; gap: 1rem; justify-content: end; margin-top: 1rem; font-size: .85rem; }
+.cost-table td { vertical-align: top; }
+@container (min-width: 716px) {
+  table { table-layout: fixed; }
+  th:first-child { width: 22%; }
+  th:nth-child(2), th:last-child { width: 19%; }
+  th:nth-child(5) { width: 10%; }
+  td { font-size: .84rem; }
+}
 </style>

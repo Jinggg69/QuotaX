@@ -6,6 +6,7 @@ import java.util.List;
 
 import com.quotax.pojo.dto.AppDayTotalDTO;
 import com.quotax.pojo.entity.DailyStatementEntity;
+import com.quotax.pojo.entity.SpendingEntity;
 import com.quotax.pojo.entity.StatementLineEntity;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
@@ -36,6 +37,25 @@ interface BillingMapper {
             LEFT JOIN provider_receipt r ON r.request_id = c.request_id
             WHERE l.account_id = #{accountId} AND l.action = #{settleAction} AND l.book_day = #{bookDay}
             """;
+
+    // 统计上海当天发起的全部调用，不受用量列表行数限制。
+    @Select("SELECT COUNT(*) FROM gateway_call WHERE created_at >= #{start} AND created_at < #{end}")
+    long countCalls(@Param("start") Instant start, @Param("end") Instant end);
+
+    // 统计所有日期仍待核验的调用。
+    @Select("SELECT COUNT(*) FROM gateway_call WHERE status = #{status}")
+    long countByStatus(@Param("status") String status);
+
+    // 仅按结算流水汇总各应用每天实扣点数，未出账日也可查看。
+    @Select("""
+            SELECT book_day AS bookDay, app_id AS appId, SUM(charged_points) AS chargedPoints
+            FROM quota_ledger
+            WHERE account_id = #{accountId} AND action = #{action} AND book_day BETWEEN #{start} AND #{end}
+            GROUP BY book_day, app_id
+            ORDER BY book_day, app_id
+            """)
+    List<SpendingEntity> spending(@Param("accountId") int accountId, @Param("action") String action,
+                                  @Param("start") LocalDate start, @Param("end") LocalDate end);
 
     // 实时汇总指定入账日的结算流水并关联调用与回执，生成账单明细口径的数据。
     @Select("""

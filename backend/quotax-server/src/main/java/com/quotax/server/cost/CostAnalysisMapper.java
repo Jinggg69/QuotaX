@@ -1,0 +1,47 @@
+package com.quotax.server.cost;
+
+import java.util.List;
+
+import com.quotax.pojo.dto.CostQueryDTO;
+import com.quotax.pojo.entity.CostGroupEntity;
+import com.quotax.pojo.entity.CostMetricsEntity;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+
+@Mapper
+interface CostAnalysisMapper {
+    String VALID_CACHE = """
+            g.status = 'SETTLED' AND g.input_tokens &gt; 0
+            AND c.cache_hit &gt;= 0 AND c.cache_miss &gt;= 0
+            AND CAST(c.cache_hit AS DECIMAL(20)) + c.cache_miss = g.input_tokens
+            """;
+    String GROUP_COST = """
+            , COUNT(*) AS estimated, SUM(c.amount) AS estimated_cny
+            """ + ModelCostMapper.FILTERED_CALLS + """
+            AND g.status = 'SETTLED' AND c.amount IS NOT NULL
+            """;
+
+    // UTC 会话按上海调用日分组，汇总行日期为空，缓存比率只统计拆分可信的输入。
+    @Select("<script>" + """
+            SELECT DATE(CONVERT_TZ(g.created_at, '+00:00', '+08:00')) AS call_day,
+            """ + ModelCostMapper.COUNTS + """
+                   SUM(CASE WHEN g.status = 'SETTLED' THEN c.amount END) AS estimated_cny,
+                   SUM(CASE WHEN g.status = 'SETTLED' THEN g.charged_points END) AS charged_points,
+                   SUM(CASE WHEN g.status = 'SETTLED' THEN g.input_tokens END) AS input_tokens,
+                   SUM(CASE WHEN g.status = 'SETTLED' THEN g.output_tokens END) AS output_tokens,
+            """ + " SUM(CASE WHEN " + VALID_CACHE + " THEN c.cache_hit END) AS cache_hit_tokens,"
+              + " SUM(CASE WHEN " + VALID_CACHE + " THEN g.input_tokens END) AS cache_input_tokens "
+              + ModelCostMapper.FILTERED_CALLS + " GROUP BY call_day WITH ROLLUP</script>")
+    List<CostMetricsEntity> daily(@Param("q") CostQueryDTO query);
+
+    // 按估算总金额排序后截取应用榜单，同额以应用编号稳定排序。
+    @Select("<script>SELECT g.app_id" + GROUP_COST
+            + " GROUP BY g.app_id ORDER BY estimated_cny DESC, g.app_id LIMIT #{limit}</script>")
+    List<CostGroupEntity> applications(@Param("q") CostQueryDTO query, @Param("limit") int limit);
+
+    // 按请求模型聚合全部有估算快照的已结算调用。
+    @Select("<script>SELECT g.model_name" + GROUP_COST
+            + " GROUP BY g.model_name ORDER BY estimated_cny DESC, g.model_name</script>")
+    List<CostGroupEntity> models(@Param("q") CostQueryDTO query);
+}

@@ -13,6 +13,13 @@ import {
   type Bill,
   type BillLine,
 } from './billing'
+import Overlay from './Overlay.vue'
+import BillTotals from './BillTotals.vue'
+import CopyValue from './CopyValue.vue'
+import Hint from './Hint.vue'
+import Icon from './Icon.vue'
+import Pager from './Pager.vue'
+import { usePages } from './pagination'
 import { formatPoints } from './quota'
 
 const apps = ref<{ id: string; name: string }[]>([])
@@ -33,8 +40,9 @@ const selectedBill = ref<Bill>()
 const lines = ref<BillLine[]>([])
 const linesLoading = ref(false)
 const linesError = ref('')
-const copiedKey = ref('')
-let copiedTimer: ReturnType<typeof setTimeout> | undefined
+let request = 0
+const { page, size, rows, region, changePage } = usePages(statements)
+const { page: linePage, size: lineSize, rows: lineRows, region: lineRegion, changePage: changeLinePage } = usePages(lines)
 
 const appNames = computed(() => new Map(apps.value.map(app => [app.id, app.name])))
 
@@ -88,26 +96,30 @@ async function loadStatements() {
 // 刷新页面中的今日预览与历史日账单列表。
 async function refreshAll() {
   await Promise.all([loadPreview(), loadStatements()])
-  if (selectedBill.value) {
-    const refreshed = selectedBill.value.status === 'PREVIEW'
-      ? preview.value
-      : statements.value.find(item => item.bookDay === selectedBill.value?.bookDay)
-    if (refreshed) await selectBill(refreshed)
-  }
 }
 
-// 选中某日账单或今日预览，并加载对应入账日的明细列表。
+// 关闭抽屉并忽略尚未返回的明细，避免覆盖下一张账单。
+function closeBill() {
+  request++
+  selectedBill.value = undefined
+  linesLoading.value = false
+}
+
+// 选中某日账单或今日预览，只接收当前抽屉的最新明细。
 async function selectBill(bill: Bill) {
+  const id = ++request
   selectedBill.value = bill
   linesLoading.value = true
   linesError.value = ''
   try {
-    lines.value = await fetchStatementLines(bill.bookDay)
+    const result = await fetchStatementLines(bill.bookDay)
+    if (id === request) lines.value = result
   } catch (failure) {
+    if (id !== request) return
     lines.value = []
     linesError.value = errorMessage(failure)
   } finally {
-    linesLoading.value = false
+    if (id === request) linesLoading.value = false
   }
 }
 
@@ -130,18 +142,6 @@ async function submitGenerate() {
   }
 }
 
-// 复制明细中的请求号、流水号或回执编号，便于运营追溯核对。
-async function copyId(key: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    copiedKey.value = key
-    if (copiedTimer) clearTimeout(copiedTimer)
-    copiedTimer = setTimeout(() => { copiedKey.value = '' }, 1600)
-  } catch {
-    // 剪贴板不可用时静默忽略，用户仍可直接选中文本复制。
-  }
-}
-
 // 打开页面时加载应用列表、今日预览与历史日账单。
 onMounted(() => {
   void loadApps()
@@ -151,8 +151,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <header class="page-title">
+  <header class="page-title panel-heading">
     <h1>日账单</h1>
+    <button class="secondary" type="button" :disabled="previewLoading || statementsLoading || generating" @click="refreshAll">
+      <Icon name="refresh" :size="16" />刷新账单
+    </button>
   </header>
 
   <div class="quota-sections">
@@ -167,13 +170,10 @@ onMounted(() => {
             v-if="preview"
             class="secondary"
             type="button"
-            :disabled="linesLoading"
+            :disabled="linesLoading || generating || previewLoading || !!previewError"
             @click="selectBill(preview)"
           >
             查看今日明细
-          </button>
-          <button class="secondary" type="button" :disabled="previewLoading || statementsLoading" @click="refreshAll">
-            刷新账单
           </button>
         </div>
       </div>
@@ -197,28 +197,7 @@ onMounted(() => {
             </div>
           </dl>
 
-          <div v-if="preview.applications.length" class="table-wrap sub-table" tabindex="0" role="region" aria-label="今日按应用汇总">
-            <table aria-label="今日按应用汇总">
-              <thead>
-                <tr>
-                  <th scope="col">应用</th>
-                  <th scope="col">结算笔数</th>
-                  <th scope="col">输入 Token</th>
-                  <th scope="col">输出 Token</th>
-                  <th scope="col">实扣点数</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="item in preview.applications" :key="item.appId">
-                  <td>{{ appName(item.appId) }}</td>
-                  <td class="ledger-points">{{ item.count }}</td>
-                  <td class="ledger-points">{{ item.inputTokens }}</td>
-                  <td class="ledger-points">{{ item.outputTokens }}</td>
-                  <td class="ledger-points"><strong>{{ formatPoints(item.chargedPoints) }}</strong></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <BillTotals v-if="preview.applications.length" :items="preview.applications" :names="appNames" />
           <p v-else class="muted sub-note">今日暂无已结算扣费。</p>
         </template>
       </div>
@@ -228,13 +207,15 @@ onMounted(() => {
       <h2 id="generate-heading">手动出账</h2>
       <form class="generate-form" @submit.prevent="submitGenerate">
         <label>入账日（上海，仅支持已结束日期）
-          <input v-model="generateDate" type="date" :disabled="generating" required>
+          <input v-model="generateDate" type="date" :max="shanghaiYesterday()" :disabled="generating" required>
         </label>
-        <button :disabled="generating || !generateDate">
-          {{ generating ? '正在出账…' : '生成日账单' }}
-        </button>
+        <div class="ledger-actions">
+          <button :disabled="generating || statementsLoading || !generateDate">
+            {{ generating ? '正在出账…' : '生成日账单' }}
+          </button>
+          <Hint text="同一自然日重复出账会保留已有账单快照，不会覆盖草稿或已发布账单。" />
+        </div>
       </form>
-      <p class="muted field-hint">同一自然日重复出账会保留已有账单快照，不会覆盖草稿或已发布账单。</p>
       <p v-if="generateError" class="error sub-note" role="alert">{{ generateError }}</p>
       <div v-if="generateNotice" class="grant-receipt" role="status">
         <strong>出账完成</strong>
@@ -248,135 +229,90 @@ onMounted(() => {
         <p v-if="statementsLoading" class="muted">正在加载日账单列表…</p>
         <p v-else-if="statementsError" class="error" role="alert">日账单列表加载失败。{{ statementsError }}</p>
         <p v-else-if="!statements.length" class="muted">暂无已生成的日账单。可在上方为已结束的自然日手动出账。</p>
-        <div v-else class="table-wrap ledger-table" tabindex="0" role="region" aria-label="历史日账单">
-          <table aria-label="历史日账单">
+        <div v-else ref="region" class="table-wrap ledger-table" tabindex="0" role="region" aria-label="历史日账单">
+          <table class="records" aria-label="历史日账单">
             <thead>
               <tr>
                 <th scope="col">入账日（上海）</th>
                 <th scope="col">状态</th>
-                <th scope="col">消费应用数</th>
-                <th scope="col">结算笔数</th>
-                <th scope="col">总实扣点数</th>
-                <th scope="col">操作</th>
+                <th class="num" scope="col">消费应用数</th>
+                <th class="num" scope="col">结算笔数</th>
+                <th class="num" scope="col">总实扣点数</th>
+                <th class="num" scope="col">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr
-                v-for="bill in statements"
+                v-for="bill in rows"
                 :key="bill.bookDay"
                 :class="{ 'row-selected': selectedBill?.bookDay === bill.bookDay && selectedBill?.status !== 'PREVIEW' }"
               >
-                <td class="ledger-points"><strong>{{ bill.bookDay }}</strong></td>
-                <td><span :class="statusBadgeClass(bill.status)">{{ statementStatusLabel(bill.status) }}</span></td>
-                <td class="ledger-points">{{ bill.applications.length }}</td>
-                <td class="ledger-points">{{ sumBillCalls(bill) }}</td>
-                <td class="ledger-points"><strong>{{ formatPoints(bill.chargedPoints) }}</strong></td>
-                <td>
-                  <button class="quiet" type="button" @click="selectBill(bill)">查看明细</button>
+                <td data-label="入账日（上海）"><strong>{{ bill.bookDay }}</strong></td>
+                <td data-label="状态"><span :class="statusBadgeClass(bill.status)">{{ statementStatusLabel(bill.status) }}</span></td>
+                <td class="num" data-label="消费应用数">{{ bill.applications.length }}</td>
+                <td class="num" data-label="结算笔数">{{ sumBillCalls(bill) }}</td>
+                <td class="num" data-label="总实扣点数"><strong>{{ formatPoints(bill.chargedPoints) }}</strong></td>
+                <td class="num" data-label="操作">
+                  <button class="link-button" :disabled="generating" type="button" @click="selectBill(bill)">查看明细</button>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
-      </div>
-    </section>
-
-    <section v-if="selectedBill" class="panel" aria-labelledby="lines-heading">
-      <div class="panel-heading quota-heading">
-        <div class="heading-inline">
-          <h2 id="lines-heading">账单明细：{{ selectedBill.bookDay }}</h2>
-          <span :class="statusBadgeClass(selectedBill.status)">{{ statementStatusLabel(selectedBill.status) }}</span>
-          <span class="muted">合计 {{ formatPoints(selectedBill.chargedPoints) }} 点</span>
-        </div>
-        <button class="quiet" type="button" @click="selectedBill = undefined">收起明细</button>
-      </div>
-
-      <div v-if="selectedBill.applications.length && selectedBill.status !== 'PREVIEW'" class="table-wrap sub-table" tabindex="0" role="region" aria-label="按应用汇总">
-        <table aria-label="按应用汇总">
-          <thead>
-            <tr>
-              <th scope="col">应用</th>
-              <th scope="col">结算笔数</th>
-              <th scope="col">输入 Token</th>
-              <th scope="col">输出 Token</th>
-              <th scope="col">实扣点数</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in selectedBill.applications" :key="item.appId">
-              <td>{{ appName(item.appId) }}</td>
-              <td class="ledger-points">{{ item.count }}</td>
-              <td class="ledger-points">{{ item.inputTokens }}</td>
-              <td class="ledger-points">{{ item.outputTokens }}</td>
-              <td class="ledger-points"><strong>{{ formatPoints(item.chargedPoints) }}</strong></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div aria-live="polite" class="sub-table">
-        <p v-if="linesLoading" class="muted">正在加载账单明细…</p>
-        <p v-else-if="linesError" class="error" role="alert">账单明细加载失败。{{ linesError }}</p>
-        <p v-else-if="!lines.length" class="muted">该入账日无已结算扣费明细。</p>
-        <div v-else class="table-wrap ledger-table" tabindex="0" role="region" aria-label="账单明细">
-          <table aria-label="账单明细">
-            <thead>
-              <tr>
-                <th scope="col">应用</th>
-                <th scope="col">请求号</th>
-                <th scope="col">结算流水号</th>
-                <th scope="col">回执编号</th>
-                <th scope="col">原调用时间（上海）</th>
-                <th scope="col">实扣点数</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="line in lines" :key="line.callLedgerId">
-                <td>{{ appName(line.appId) }}</td>
-                <td>
-                  <span class="trace-cell">
-                    <code>{{ line.requestId }}</code>
-                    <button
-                      class="copy-btn"
-                      type="button"
-                      @click="copyId(`req-${line.callLedgerId}`, line.requestId)"
-                    >
-                      {{ copiedKey === `req-${line.callLedgerId}` ? '已复制' : '复制' }}
-                    </button>
-                  </span>
-                </td>
-                <td>
-                  <span class="trace-cell">
-                    <code>{{ line.callLedgerId }}</code>
-                    <button
-                      class="copy-btn"
-                      type="button"
-                      @click="copyId(`led-${line.callLedgerId}`, line.callLedgerId)"
-                    >
-                      {{ copiedKey === `led-${line.callLedgerId}` ? '已复制' : '复制' }}
-                    </button>
-                  </span>
-                </td>
-                <td>
-                  <span v-if="line.providerReceiptId" class="trace-cell">
-                    <code>{{ line.providerReceiptId }}</code>
-                    <button
-                      class="copy-btn"
-                      type="button"
-                      @click="copyId(`rec-${line.callLedgerId}`, line.providerReceiptId)"
-                    >
-                      {{ copiedKey === `rec-${line.callLedgerId}` ? '已复制' : '复制' }}
-                    </button>
-                  </span>
-                  <span v-else class="muted">无回执</span>
-                </td>
-                <td><time :datetime="line.calledAt">{{ formatShanghaiTime(line.calledAt) }}</time></td>
-                <td class="ledger-points"><strong>{{ formatPoints(line.chargedPoints) }}</strong></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <Pager v-if="!statementsLoading && !statementsError" :total="statements.length" :size="size" :page="page"
+          :capped="statements.length >= 90" @change="changePage" />
       </div>
     </section>
   </div>
+  <Overlay v-if="selectedBill" kind="wide" :title="'账单明细 · ' + selectedBill.bookDay" @close="closeBill">
+    <div class="heading-inline">
+      <span :class="statusBadgeClass(selectedBill.status)">{{ statementStatusLabel(selectedBill.status) }}</span>
+      <span>合计 <strong>{{ formatPoints(selectedBill.chargedPoints) }}</strong> 点</span>
+      <span class="muted">{{ sumBillCalls(selectedBill) }} 笔结算</span>
+    </div>
+    <BillTotals v-if="selectedBill.applications.length" :items="selectedBill.applications" :names="appNames" />
+    <div aria-live="polite" class="sub-table">
+      <h3>结算明细</h3>
+      <p v-if="linesLoading" class="muted">正在加载账单明细…</p>
+      <p v-else-if="linesError" class="error" role="alert">账单明细加载失败。{{ linesError }}
+        <button class="quiet" @click="selectBill(selectedBill)">重试</button>
+      </p>
+      <p v-else-if="!lines.length" class="empty">该入账日无已结算扣费明细。</p>
+      <template v-else>
+        <div ref="lineRegion" class="table-wrap sub-table" role="region" aria-label="账单明细" tabindex="0">
+          <table class="records" aria-label="账单明细">
+            <thead><tr>
+              <th>应用 / 原调用时间（上海）</th>
+              <th>关联凭证</th>
+              <th class="num">实扣点数</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="line in lineRows" :key="line.callLedgerId">
+                <td data-label="应用 / 原调用时间（上海）">
+                  <div>{{ appName(line.appId) }}<p class="muted">{{ formatShanghaiTime(line.calledAt) }}</p></div>
+                </td>
+                <td data-label="关联凭证">
+                  <div class="references">
+                    <span>请求号</span><CopyValue :value="line.requestId" label="请求号" compact />
+                    <span>流水号</span><CopyValue :value="line.callLedgerId" label="结算流水号" compact />
+                    <span>回执编号</span>
+                    <CopyValue v-if="line.providerReceiptId" :value="line.providerReceiptId" label="回执编号" compact />
+                    <span v-else class="muted">无回执</span>
+                  </div>
+                </td>
+                <td class="num" data-label="实扣点数"><strong>{{ formatPoints(line.chargedPoints) }}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <Pager :total="lines.length" :page="linePage" :size="lineSize" @change="changeLinePage" />
+      </template>
+    </div>
+  </Overlay>
 </template>
+
+<style scoped>
+.references { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .2rem .8rem; text-align: left; }
+.references > span:nth-child(odd) { color: var(--muted); font-size: .8rem; }
+.sub-table h3 { margin-block: 1.6rem .6rem; }
+</style>

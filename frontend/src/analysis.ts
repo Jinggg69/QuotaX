@@ -64,3 +64,26 @@ export function percent(value: string | null) {
 export function fetchAnalysis(filters: AnalysisFilters, signal: AbortSignal) {
   return api<CostAnalysis>('/model-costs/analysis?' + new URLSearchParams({ ...filters }), { signal })
 }
+
+// 将十进制字符串对齐到同一小数位后再以整数计算环比，避免丢失小额费用。
+export function relativeChange(amount: string | null, previous: string | null) {
+  if (amount === null || previous === null) return '—'
+  const [whole, part = ''] = amount.split('.')
+  const [oldWhole, oldPart = ''] = previous.split('.')
+  const scale = Math.max(part.length, oldPart.length)
+  const now = BigInt(whole + part.padEnd(scale, '0'))
+  const before = BigInt(oldWhole + oldPart.padEnd(scale, '0'))
+  if (before === 0n) return '—'
+  const difference = now - before
+  const absolute = difference < 0n ? -difference : difference
+  const tenths = (absolute * 1000n + before / 2n) / before
+  if (tenths === 0n) return difference === 0n ? '持平' : (difference > 0n ? '涨幅' : '降幅') + '不足 0.1%'
+  return (difference > 0n ? '+' : '−') + tenths / 10n + '.' + tenths % 10n + '%'
+}
+
+// 命中率采用百分点差，避免把百分数之差误读成增幅。
+export function rateChange(rate: string | null, previous: string | null) {
+  if (rate === null || previous === null) return '—'
+  const diff = (Math.round(Number(rate) * 100) - Math.round(Number(previous) * 100)) / 100
+  return diff === 0 ? '持平' : (diff > 0 ? '+' : '−') + Math.abs(diff).toFixed(2) + ' 个百分点'
+}
