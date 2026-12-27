@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
 class ModelCostMigrationTest {
-    // 将已有余额、冻结、流水和日账单的隔离库从 V6 升级至 V7，禁止补造历史成本。
+    // 将隔离库从 V6 逐步升级至 V9，验证原账务及价格不变，预算默认关闭。
     @Test
     void upgradeFromV6() {
         String database = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
@@ -34,6 +34,13 @@ class ModelCostMigrationTest {
             var ledger = jdbc.queryForMap("SELECT * FROM quota_ledger");
             var statement = jdbc.queryForMap("SELECT * FROM daily_statement");
             Flyway.configure().dataSource(source).target("7").load().migrate();
+            var prices = jdbc.queryForList("SELECT * FROM model_price ORDER BY model_name");
+            Flyway.configure().dataSource(source).target("8").load().migrate();
+            Flyway.configure().dataSource(source).target("9").load().migrate();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_budget WHERE enabled", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_alert", Integer.class)).isZero();
+            assertThat(jdbc.queryForList("SELECT * FROM model_price ORDER BY model_name")).isEqualTo(prices);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_bill", Integer.class)).isZero();
             assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);
             assertThat(jdbc.queryForMap("SELECT * FROM quota_ledger")).isEqualTo(ledger);
             assertThat(jdbc.queryForMap("SELECT * FROM daily_statement")).isEqualTo(statement);

@@ -88,9 +88,17 @@ export function availableActions(diff: Difference): ReconActionType[] {
 
 // 展示点数和人工核验状态。
 export function formatMetricValue(value: string) {
+  if (value === 'TERMINAL') return '调用已结束'
   if (value === 'DEEPSEEK_PENDING_REVIEW') return 'DeepSeek 待核验'
   if (/^(0|[1-9][0-9]*)$/.test(value)) return `${formatPoints(value)} 点`
   return value
+}
+
+// 超预占的期望值来自实际计量，实际值记录预占上限，其他规则沿用通用列名。
+export function metricLabels(rule: string) {
+  return rule === 'OVER_CAP_CHARGE'
+    ? { expected: '实算', actual: '预占上限' }
+    : { expected: '期望值', actual: '实际值' }
 }
 
 // 根据核验、结算或账单动作提示提交后的账务影响。

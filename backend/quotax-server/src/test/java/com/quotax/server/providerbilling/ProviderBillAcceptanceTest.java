@@ -1,0 +1,212 @@
+package com.quotax.server.providerbilling;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quotax.pojo.dto.ProviderBillDTO;
+import com.quotax.pojo.dto.ProviderBillLineDTO;
+import com.quotax.pojo.vo.ProviderBillVO;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
+@AutoConfigureMockMvc
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@SpringBootTest(properties = {
+        "spring.datasource.username=quotax_test", "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
+        "quotax.operator.username=operator", "quotax.operator.password=test-only",
+        "quotax.provider.type=mock", "quotax.rate-limit.enabled=false", "quotax.recovery.enabled=false",
+        "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false"
+})
+class ProviderBillAcceptanceTest {
+    private static final String DATABASE = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
+    private static final String BASE = "/admin/v1/provider-bills";
+    private static final String DAY = BASE + "/2025-08-01";
+    private static final String BODY = """
+            {"provider":"deepseek","currency":"CNY","date":"2025-08-01","lines":[
+             {"modelName":"deepseek-flash","billedCny":"0.000453","inputTokens":"129","outputTokens":"81"},
+             {"modelName":"deepseek-v4-pro","billedCny":"1","inputTokens":"2","outputTokens":"3"}]}
+            """;
+    private static final String REVIEW = """
+            {"modelName":"deepseek-v4-pro","version":1,"reason":"核实供应商账单"}
+            """;
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired ProviderBillService bills;
+    private final MockHttpSession session = new MockHttpSession();
+    private String csrfHeader;
+    private String token;
+
+    // 只连接本机随机测试库。
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        int port = Integer.parseInt(System.getenv().getOrDefault("QUOTAX_TEST_DB_PORT", "3306"));
+        registry.add("spring.datasource.url", () -> "jdbc:mysql://127.0.0.1:" + port + "/" + DATABASE
+                + "?createDatabaseIfNotExist=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true");
+    }
+
+    // 校验库名后清理测试数据。
+    @AfterAll
+    void cleanup() {
+        assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DATABASE);
+        jdbc.execute("DROP DATABASE " + DATABASE);
+    }
+
+    // 获取当前会话的防伪令牌。
+    private void csrf() throws Exception {
+        var response = json.readTree(mvc.perform(get("/admin/v1/session/csrf").session(session))
+                .andReturn().getResponse().getContentAsByteArray());
+        csrfHeader = response.get("headerName").asText();
+        token = response.get("token").asText();
+    }
+
+    // 使用运营会话提交账单操作。
+    private ResultActions submit(String path, String body) throws Exception {
+        return mvc.perform(post(path).session(session).header(csrfHeader, token)
+                .contentType("application/json").content(body));
+    }
+
+    // 构造跨上海午夜、多状态和不同供应商的数据，确保只核对目标日期的真实调用。
+    private void seed() {
+        jdbc.update("INSERT INTO application (id, name) VALUES ('bill-app', '账单测试')");
+        jdbc.update("""
+                INSERT INTO gateway_call (request_id, app_id, idempotency_key, route_code, request_fingerprint,
+                    pricing_version, pricing_mode, reserved_points, charged_points, input_tokens, output_tokens,
+                    provider_request_id, status, reserve_ledger_id, created_at, updated_at, provider_type, model_name)
+                SELECT id, 'bill-app', UUID(), 'summary', 'digest', 'v1','TOKEN',500,291,129,81,UUID(),
+                       state_name,UUID(),ts,ts,provider,model FROM (
+                    SELECT 'first' id,'SETTLED' state_name,'2025-08-01 15:59:59' ts,
+                           'deepseek' provider,'deepseek-flash' model
+                    UNION ALL SELECT 'next','SETTLED','2025-08-01 16:00:00','deepseek','deepseek-flash'
+                    UNION ALL SELECT 'mock','SETTLED','2025-08-01 12:00:00','mock','deepseek-flash'
+                    UNION ALL SELECT 'free','RELEASED','2025-08-01 12:00:00','deepseek','deepseek-flash'
+                    UNION ALL SELECT 'pending','PENDING_REVIEW','2025-07-31 16:00:00','deepseek','other'
+                ) AS samples
+                """);
+        jdbc.update("INSERT INTO model_cost (request_id, amount) SELECT request_id, 0.000453 FROM gateway_call WHERE app_id='bill-app'");
+    }
+
+    // 验证运营权限、双方缺失、差异复核、幂等和证据变化后的历史版本。
+    @Test
+    void importAndReview() throws Exception {
+        seed();
+        var account = jdbc.queryForMap("SELECT * FROM quota_account");
+        mvc.perform(get(DAY)).andExpect(status().isUnauthorized());
+        csrf();
+        mvc.perform(post("/admin/v1/session/login").session(session).header(csrfHeader, token)
+                .param("username", "operator").param("password", "test-only")).andExpect(status().isNoContent());
+        csrf();
+        mvc.perform(post(BASE).session(session).contentType("application/json").content(BODY))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(DAY).session(session)).andExpect(status().isNotFound());
+        for (String invalid : List.of(BODY.replace("CNY", "USD"), BODY.replace("0.000453", "0.0000000000001"),
+                BODY.replace("deepseek-flash", "deepseek-v4-pro"), BODY.replace("129", "-1"),
+                BODY.replace("2025-08-01", "2099-01-01"))) {
+            submit(BASE, invalid).andExpect(status().isBadRequest());
+        }
+        submit(BASE, BODY).andExpect(status().isOk())
+                .andExpect(jsonPath("$.openCount").value(2))
+                .andExpect(jsonPath("$.lines[0].confirmedCny").value("0.000453"))
+                .andExpect(jsonPath("$.lines[1].differences[0]").value("MISSING_LOCAL"))
+                .andExpect(jsonPath("$.lines[2].differences[0]").value("MISSING_PROVIDER"))
+                .andExpect(jsonPath("$.lines[2].differences[1]").value("PENDING"))
+                .andExpect(jsonPath("$.lines[2].estimatedCny").isEmpty());
+        submit(BASE, BODY.replace("0.000453", "0.00045300")).andExpect(jsonPath("$.version").value(1));
+        submit(BASE, BODY.replace("129", "100")).andExpect(status().isConflict());
+        submit(DAY + "/review", REVIEW.replace("deepseek-v4-pro", "other")).andExpect(status().isConflict());
+        submit(DAY + "/review", REVIEW).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines[1].reviewedBy").value("operator"))
+                .andExpect(jsonPath("$.lines[1].confirmedCny").value("1"));
+        submit(DAY + "/review", REVIEW).andExpect(status().isOk());
+        submit(DAY + "/review", REVIEW.replace("核实", "更改")).andExpect(status().isConflict());
+        submit(DAY + "/recheck", "").andExpect(jsonPath("$.version").value(1));
+        String list = BASE + "?startDate=2025-08-01&endDate=2025-08-31";
+        mvc.perform(get(list + "&openOnly=true").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].openCount").value(1));
+        mvc.perform(get(list.replace("08-31", "12-31")).session(session)).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE gateway_call SET status='RELEASED' WHERE request_id='pending'");
+        submit(DAY + "/recheck", "").andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.confirmedCny").value("1.000453"));
+        mvc.perform(get(list + "&openOnly=true").session(session)).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(list).session(session)).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].confirmedCny").value("1.000453"));
+        submit(DAY + "/review", REVIEW).andExpect(status().isConflict());
+        var corrected = BODY.replace("129", "100").replace("0.000453", "0.000454")
+                .replace("\"lines\"", "\"replacesVersion\":2,\"lines\"");
+        submit(BASE, corrected).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(3))
+                .andExpect(jsonPath("$.lines[0].differences.length()").value(2))
+                .andExpect(jsonPath("$.lines[0].deltaCny").value("0.000001"));
+        mvc.perform(get(DAY + "?version=1").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines.length()").value(3))
+                .andExpect(jsonPath("$.lines[1].reason").value("核实供应商账单"));
+        jdbc.update("UPDATE model_cost SET amount=NULL WHERE request_id='first'");
+        submit(DAY + "/review", REVIEW.replace("deepseek-v4-pro", "deepseek-flash").replace(":1", ":3"))
+                .andExpect(status().isConflict());
+        submit(DAY + "/recheck", "").andExpect(jsonPath("$.lines[0].differences[0]").value("INCOMPLETE"));
+        assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM quota_ledger", Integer.class)).isZero();
+    }
+
+    // 验证供应商空账单可揭示本地独有费用，补录后可自动匹配。
+    @Test
+    void missingProviderAndCorrection() {
+        var date = LocalDate.of(2025, 5, 1);
+        jdbc.update("INSERT INTO application (id, name) VALUES ('empty-bill', '空账单测试')");
+        jdbc.update("""
+                INSERT INTO gateway_call (request_id, app_id, idempotency_key, route_code, request_fingerprint,
+                    pricing_version, pricing_mode, reserved_points, charged_points, input_tokens, output_tokens,
+                    provider_request_id, status, reserve_ledger_id, created_at, updated_at, provider_type, model_name)
+                VALUES ('empty-bill','empty-bill',UUID(),'summary','digest','v1','TOKEN',500,291,129,81,UUID(),
+                       'SETTLED',UUID(),'2025-05-01 12:00:00',NOW(),'deepseek','deepseek-flash')
+                """);
+        jdbc.update("INSERT INTO model_cost (request_id, amount) VALUES ('empty-bill', 0.000453)");
+        var missing = bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", date, null, List.of()));
+        assertThat(missing.billedCny()).isNull();
+        assertThat(missing.openCount()).isOne();
+        var corrected = bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", date, 1,
+                List.of(new ProviderBillLineDTO("deepseek-flash", "0.000453", "129", "81"))));
+        assertThat(corrected.openCount()).isZero();
+        assertThat(corrected.confirmedCny()).isEqualTo("0.000453");
+    }
+
+    // 两个导入事务争用同一天时只生成一份账单。
+    @Test
+    void concurrentUpload() throws Exception {
+        var date = LocalDate.of(2025, 3, 10);
+        var request = new ProviderBillDTO("deepseek", "CNY", date, null,
+                List.of(new ProviderBillLineDTO("deepseek-flash", "1", "1", "1")));
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Callable<ProviderBillVO> task = () -> {
+                start.await();
+                return bills.upload("operator", request);
+            };
+            var first = pool.submit(task);
+            var second = pool.submit(task);
+            start.countDown();
+            assertThat(first.get()).isEqualTo(second.get());
+            assertThat(bills.get(date, null).version()).isOne();
+        }
+    }
+}

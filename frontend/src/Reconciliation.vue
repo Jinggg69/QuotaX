@@ -16,6 +16,7 @@ import {
   diffStatusLabel,
   fetchDifferences,
   formatMetricValue,
+  metricLabels,
   newActionOperationId,
   ruleLabel,
   scanReconciliation,
@@ -52,9 +53,9 @@ const { page, size, rows, region, changePage } = usePages(visibleDiffs)
 const openCount = computed(() => visibleDiffs.value.filter(item => item.status === 'OPEN').length)
 const resolvedCount = computed(() => visibleDiffs.value.filter(item => item.status === 'RESOLVED').length)
 
-// 按差异状态返回对应的徽章样式类名。
+// 优先突出待处理差异，已解决项使用中性标记。
 function statusBadgeClass(status: string) {
-  return status === 'RESOLVED' ? 'badge badge-success' : 'badge badge-warning'
+  return status === 'RESOLVED' ? 'badge badge-neutral' : 'badge badge-danger'
 }
 
 // 加载差异并同步导航待办数量，已解决列表不含未处理记录。
@@ -176,10 +177,10 @@ onMounted(() => {
         <h2 id="recon-scan-heading">对账总览与扫描</h2>
       </div>
 
-      <dl v-if="!loading && !error" class="balance-summary">
+      <dl v-if="!loading && !error" class="balance-summary metric-strip">
         <div class="balance-available">
           <dt>待处理差异</dt>
-          <dd><strong>{{ openCount }}</strong></dd>
+          <dd :class="{ outstanding: openCount }"><strong>{{ openCount }}</strong></dd>
         </div>
         <div>
           <dt>已解决差异</dt>
@@ -191,7 +192,7 @@ onMounted(() => {
         </div>
       </dl>
 
-      <form class="recon-toolbar" @submit.prevent="runScan">
+      <form class="recon-toolbar form-surface" @submit.prevent="runScan">
         <div class="ledger-filter-field">
           <label for="recon-status">状态筛选</label>
           <select id="recon-status" v-model="statusFilter" :disabled="loading || scanning" @change="loadDifferences">
@@ -223,7 +224,9 @@ onMounted(() => {
       <h2>{{ ruleLabel(activeDiff.rule) }}</h2>
       <p class="muted">{{ actionDescription(activeActionType, activeDiff) }}</p>
       <p class="muted field-hint">
-        差异编号 <code>{{ activeDiff.id }}</code> · 期望值 {{ formatMetricValue(activeDiff.expected) }} · 实际值 {{ formatMetricValue(activeDiff.actual) }}
+        差异编号 <code>{{ activeDiff.id }}</code><br>
+        {{ metricLabels(activeDiff.rule).expected }} {{ formatMetricValue(activeDiff.expected) }}，
+        {{ metricLabels(activeDiff.rule).actual }} {{ formatMetricValue(activeDiff.actual) }}
       </p>
       <form class="grant-form sub-note" @submit.prevent="submitAction">
         <template v-if="activeActionType === 'CONFIRM_USAGE'">
@@ -262,13 +265,13 @@ onMounted(() => {
     <section class="panel" aria-labelledby="recon-list-heading">
       <div class="panel-heading">
         <h2 id="recon-list-heading">差异待办列表</h2>
-        <button v-if="rule" class="quiet" @click="rule = ''">{{ ruleLabel(rule) }} · 清除规则筛选</button>
+        <button v-if="rule" class="quiet" @click="rule = ''">{{ ruleLabel(rule) }}，清除规则筛选</button>
       </div>
       <p v-if="diffs.length >= 200" class="muted field-hint">当前状态最多展示 200 条差异，待处理项优先。</p>
       <div aria-live="polite">
         <p v-if="loading" class="muted">正在加载对账差异…</p>
         <p v-else-if="error" class="error" role="alert">对账差异加载失败。{{ error }}</p>
-        <p v-else-if="!visibleDiffs.length" class="empty">当前条件下没有对账差异。</p>
+        <p v-else-if="!visibleDiffs.length" class="empty">当前条件下没有对账差异。可切换状态或重新扫描。</p>
         <div v-else ref="region" class="table-wrap ledger-table" tabindex="0" role="region" aria-label="差异待办列表">
           <table class="records" aria-label="差异待办列表">
             <thead>
@@ -289,8 +292,14 @@ onMounted(() => {
               >
                 <td data-label="规则"><strong>{{ ruleLabel(diff.rule) }}</strong></td>
                 <td data-label="状态"><span :class="statusBadgeClass(diff.status)">{{ diffStatusLabel(diff.status) }}</span></td>
-                <td data-label="期望值" class="ledger-points">{{ formatMetricValue(diff.expected) }}</td>
-                <td data-label="实际值" class="ledger-points">{{ formatMetricValue(diff.actual) }}</td>
+                <td :data-label="metricLabels(diff.rule).expected" class="ledger-points">
+                  <small v-if="diff.rule === 'OVER_CAP_CHARGE'">{{ metricLabels(diff.rule).expected }}</small>
+                  {{ formatMetricValue(diff.expected) }}
+                </td>
+                <td :data-label="metricLabels(diff.rule).actual" class="ledger-points" :class="{ actual: diff.status === 'OPEN' }">
+                  <small v-if="diff.rule === 'OVER_CAP_CHARGE'">{{ metricLabels(diff.rule).actual }}</small>
+                  {{ formatMetricValue(diff.actual) }}
+                </td>
                 <td data-label="关联证据" class="evidence-col">
                   <div class="evidence-list">
                     <CopyValue v-for="(eid, index) in diff.evidenceIds" :key="index" :value="eid" label="证据编号" compact />
@@ -321,6 +330,20 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.evidence-col { max-width: 17rem; }
-@container (max-width: 715px) { .records td.evidence-col { max-width: none; } }
+.outstanding { color: var(--danger); }
+.balance-summary dd { font-size: min(2rem, var(--metric-size)); }
+.actual { font-weight: 600; }
+.ledger-points small { display: block; color: var(--muted); font-size: .75rem; font-weight: 400; }
+.records .ledger-actions { gap: .5rem; }
+.records button:is(.secondary, .quiet) { padding: .4375rem .625rem; font-size: .8125rem; }
+@container (min-width: 716px) {
+  .evidence-col { width: 27%; }
+  td:first-child, td:nth-child(4) { width: 14%; }
+  td:nth-child(2) { width: 10%; }
+  td:nth-child(3) { width: 11%; }
+}
+@container (max-width: 715px) {
+  .ledger-points small { display: none; }
+  .evidence-list { justify-content: flex-end; max-width: 100%; }
+}
 </style>

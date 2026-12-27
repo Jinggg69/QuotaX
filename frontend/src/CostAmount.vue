@@ -19,7 +19,7 @@ const open = defineModel<boolean>('open', { default: false })
 </template>
 
 <style scoped>
-.cost-toggle { max-width: 100%; padding: .28rem .36rem; color: var(--selection-text); background: transparent; border: 0; font: 600 .94rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.cost-toggle { max-width: 100%; padding: .28rem .36rem; color: var(--selection-text); background: transparent; border: 0; font-weight: 600; overflow-wrap: anywhere; }
 .cost-toggle:hover, .cost-toggle[aria-expanded=true] { background: var(--data-soft); }
 .cost-toggle .icon { transition: transform .26s cubic-bezier(.2, .8, .25, 1); }
 .cost-toggle[aria-expanded=true] .icon { transform: rotate(180deg); }

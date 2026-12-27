@@ -7,6 +7,9 @@ export const paths = {
   ledger: 'M5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 8h8M8 12h8M8 16h4',
   trend: 'M3 3v17h18M6 14l5-5 4 3 6-7',
   costs: 'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
+  budget: 'M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6M5 13h1m6-7v1m6 6h1',
+  compare: 'M3 5h7v14H3zM14 5h7v14h-7zM6 9h1m-1 4h1m10-4h1m-1 4h1',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
   bill: 'M5 21V3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2zM9 9h6m-6 4h4',
   audit: 'M9 5H5v16h14V5h-4M9 3h6v4H9zM8.5 13.5 11 16l5-5',
   panel: 'M3 4h18v16H3zM9 4v16',
@@ -14,7 +17,6 @@ export const paths = {
   up: 'm6 15 6-6 6 6',
   down: 'm6 9 6 6 6-6',
   right: 'm9 6 6 6-6 6',
-  arrow: 'M4 12h16m-6-6 6 6-6 6',
   logout: 'M11 4H4v16h7m4-13 5 5-5 5m-6-5h11',
   refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5M4 14a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
   copy: 'M9 9h12v12H9zM5 15H3V3h12v2',
@@ -27,7 +29,6 @@ export const paths = {
   filter: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z',
   alert: 'M3 12a9 9 0 1 1 18 0 9 9 0 0 1-18 0ZM12 7v6m0 3v.1',
   clock: 'M3 12a9 9 0 1 1 18 0 9 9 0 0 1-18 0ZM12 7v5l3 2',
-  calendar: 'M4 5h16v16H4zM4 10h16M8 3v4m8-4v4',
   info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 16v-4m0-4h.01',
 } as const
 

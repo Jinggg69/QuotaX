@@ -123,10 +123,10 @@ onMounted(() => reveal(selected.value))
             <p><span>缓存命中率</span>{{ percent(current.metrics.cacheHitPercent) }}</p>
             <p><span>实扣点数</span>{{ formatPoints(current.metrics.chargedPoints) }} 点</p>
             <p v-if="current.metrics.missing || current.metrics.pending" class="exceptions">
-              依据不足 {{ current.metrics.missing }} 笔 · 待核验 {{ current.metrics.pending }} 笔
+              依据不足 {{ current.metrics.missing }} 笔，待核验 {{ current.metrics.pending }} 笔
             </p>
             <RouterLink class="quota-link" :to="{ path: '/model-costs', query: { date: current.date, appId: filters.appId, modelName: filters.modelName } }">
-              查看当日明细 →
+              查看当日明细
             </RouterLink>
           </template>
         </div>
@@ -149,8 +149,8 @@ small { color: var(--muted); font-weight: 400; margin-left: .35rem; }
 .bars button { flex: 1; min-width: 0; position: relative; background: transparent; border: 0; padding: 0; display: flex; align-items: end; justify-content: center; border-radius: 0; }
 .bars button:hover { background: var(--hover); }
 .bars button:focus-visible { outline-offset: -2px; }
-.bar { background: var(--data-muted); width: min(56%, 2.5rem); min-height: 2px; border-radius: 2px 2px 0 0; transition: height .2s ease-out, background-color .12s; }
-.bars button[aria-pressed=true] .bar { background: var(--data); }
+.bar { background: var(--data-muted); width: min(56%, 2.5rem); min-height: 2px; border-radius: 3px 3px 0 0; transition: height .2s ease-out, background-color .12s; }
+.bars button[aria-pressed=true] .bar { background: var(--selection-text); }
 .bars button[aria-pressed=true] .tick { color: var(--text); font-weight: 600; }
 .tick, .unavailable { color: var(--subtle); }
 .tick { position: absolute; text-align: center; width: 2.7rem; top: calc(100% + .45rem); font-size: .75rem; white-space: nowrap; }

@@ -19,7 +19,7 @@ const items = computed(() => [
       <div class="basis">
         <div class="heading">
           <strong>精确估算 ¥{{ decimal(cost.estimatedCny) }}</strong>
-          <span>{{ cost.periodName === 'PEAK' ? '高峰' : '空闲' }} · {{ cost.priceVersion }} 版 · {{ cost.source }}</span>
+          <span>{{ cost.periodName === 'PEAK' ? '高峰' : '空闲' }}时段，{{ cost.priceVersion }} 版（{{ cost.source }}）</span>
         </div>
         <div class="prices">
           <div v-for="item in items" :key="item.label">
@@ -42,7 +42,7 @@ const items = computed(() => [
 .cost-breakdown[aria-hidden=false] { grid-template-rows: 1fr; }
 .clip { min-height: 0; overflow: hidden; container-type: inline-size; }
 .basis {
-  padding: .8rem .9rem; background: var(--canvas); border-radius: var(--radius);
+  padding: .8rem .9rem; background: var(--surface); border-radius: var(--radius);
   text-align: left; font-size: .82rem; color: var(--muted); overflow-wrap: anywhere;
   opacity: 0; transform: translateY(-5px); transition: opacity .22s, transform .26s ease-out;
 }

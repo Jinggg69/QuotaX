@@ -8,7 +8,6 @@ import { openDifferences, refreshOpen } from './openDifferences'
 import { ruleLabel } from './reconciliation'
 import { setQuotaBalance } from './quotaState'
 import { useSelection } from './useSelection'
-import { useCallCount } from './useCallCount'
 import Hint from './Hint.vue'
 import UsageTable from './UsageTable.vue'
 import SpendingChart from './SpendingChart.vue'
@@ -17,7 +16,6 @@ import Icon from './Icon.vue'
 const names = ref(new Map<string, string>())
 const account = ref<Balance>()
 const report = ref<Overview>()
-const { displayed: callCount, counting } = useCallCount(report)
 const refreshId = ref(0)
 const errors = ref<string[]>([])
 const loading = ref(false)
@@ -67,7 +65,7 @@ onMounted(load)
   <header class="page-title panel-heading">
     <div class="heading-inline">
       <h1>工作台</h1>
-      <span class="day" v-if="report"><Icon name="calendar" :size="15" />{{ report.today }} · 上海时间</span>
+      <span class="day" v-if="report"><time :datetime="report.today">{{ report.today }}</time> 上海时间</span>
     </div>
     <div class="ledger-actions">
       <button class="secondary" :disabled="loading" aria-label="刷新工作台" @click="load(true)">
@@ -80,49 +78,52 @@ onMounted(load)
   <p v-if="!openDifferences && !loading" class="warning">对账待办加载失败，请刷新工作台。</p>
 
   <div class="board" :aria-busy="loading">
-    <div v-if="hasUrgent" class="urgent-banner" role="status">
-      <Icon name="alert" :size="17" class="urgent-icon" />
+    <div v-if="hasUrgent" class="urgent-banner" :class="{ differences: openDifferences?.length }" role="status">
       <div class="urgent-text">
         <template v-if="openDifferences?.length">
-          <strong>{{ openDifferences.length >= 200 ? '200+' : openDifferences.length }} 条对账差异待处理</strong>
-          <span v-if="groups.length" class="urgent-detail">（{{ groups.map(g => `${ruleLabel(g.rule)} ${g.count}`).join(' · ') }}）</span>
+          <strong class="difference-count">{{ openDifferences.length >= 200 ? '200+' : openDifferences.length }} 条对账差异待处理</strong>
+          <span v-if="groups.length" class="urgent-detail">（{{ groups.map(g => `${ruleLabel(g.rule)} ${g.count}`).join('，') }}）</span>
         </template>
-        <span v-if="openDifferences?.length && report?.pending" class="urgent-sep">|</span>
-        <template v-if="report?.pending">
-          <strong>{{ report.pending.toLocaleString('zh-CN') }} 笔</strong>调用待核验
+        <span v-if="report?.pending" class="review-count">
+          <strong class="pending">{{ report.pending.toLocaleString('zh-CN') }} 笔</strong>调用待核验
           <Hint text="待核验调用不一定已生成对账差异，可在「用量与流水」单独查看。" />
-        </template>
+        </span>
       </div>
       <div class="urgent-actions">
-        <RouterLink v-if="report?.pending" class="urgent-sub" to="/usage?tab=usage&status=PENDING_REVIEW">查看待核验</RouterLink>
+        <RouterLink v-if="report?.pending" to="/usage?tab=usage&status=PENDING_REVIEW">查看待核验</RouterLink>
         <RouterLink v-if="openDifferences?.length" class="urgent-link" to="/reconciliation?status=OPEN">
-          去处理对账 <Icon name="arrow" :size="14" />
+          去处理对账
         </RouterLink>
       </div>
     </div>
 
-    <section class="metrics" :class="{ wide: wideAmounts }" aria-label="核心指标">
-      <RouterLink to="/quota">
-        <span><Icon name="wallet" :size="16" />可用额度（点）</span>
+    <section class="metrics metric-strip" :class="{ wide: wideAmounts }" aria-label="核心指标">
+      <div>
+        <RouterLink to="/quota">可用额度（点）</RouterLink>
         <b :style="{ '--digits': account?.available.length }">{{ account ? formatPoints(account.available) : '—' }}</b>
         <small>已冻结 {{ account ? formatPoints(account.held) : '—' }} 点</small>
-      </RouterLink>
-      <RouterLink to="/statements">
-        <span><Icon name="trend" :size="16" />今日实扣（点）<Hint text="按结算入账日统计。" @click.prevent /></span>
+      </div>
+      <div>
+        <span class="label-inline">
+          <RouterLink to="/statements">今日实扣（点）</RouterLink>
+          <Hint label="今日实扣统计口径" text="按结算入账日统计。" />
+        </span>
         <b :style="{ '--digits': summary?.today.toString().length }">{{ summary ? formatPoints(summary.today) : '—' }}</b>
         <small>{{ todayChange ? '较昨日 ' + todayChange : '今日结算入账' }}</small>
-      </RouterLink>
-      <RouterLink :to="{ path: '/usage', query: { tab: 'usage', date: report?.today } }">
-        <span><Icon name="call" :size="16" />今日调用（笔）<Hint text="按调用发起日统计。" @click.prevent /></span>
-        <b aria-hidden="true" class="call-count" :class="{ counting }">{{ callCount?.toLocaleString('zh-CN') ?? '—' }}</b>
-        <span class="sr-only" aria-live="polite">{{ report?.callsToday.toLocaleString('zh-CN') ?? '—' }}</span>
+      </div>
+      <div>
+        <span class="label-inline">
+          <RouterLink :to="{ path: '/usage', query: { tab: 'usage', date: report?.today } }">今日调用（笔）</RouterLink>
+          <Hint label="今日调用统计口径" text="按调用发起日统计。" />
+        </span>
+        <b aria-live="polite">{{ report?.callsToday.toLocaleString('zh-CN') ?? '—' }}</b>
         <small>今日发起调用</small>
-      </RouterLink>
-      <RouterLink to="/usage?tab=usage&status=PENDING_REVIEW">
-        <span><Icon name="clock" :size="16" />待核验（笔）</span>
+      </div>
+      <div>
+        <RouterLink to="/usage?tab=usage&status=PENDING_REVIEW">待核验（笔）</RouterLink>
         <b :class="{ pending: report?.pending }">{{ report?.pending.toLocaleString('zh-CN') ?? '—' }}</b>
-        <small>全部日期 <Icon name="arrow" :size="14" /></small>
-      </RouterLink>
+        <small>全部日期</small>
+      </div>
     </section>
 
     <section v-if="firstRun" class="panel setup">
@@ -158,8 +159,8 @@ onMounted(load)
         <SpendingChart v-if="summary.total" :key="range" :days="summary.days" />
         <p v-else class="empty">近 {{ range }} 天暂无实扣记录。调用结算后，按入账日显示消费趋势。</p>
       </section>
-      <section class="panel">
-        <div class="panel-heading"><h2>应用消费排行</h2><span class="muted">近 {{ range }} 天 · 前 5 名（点）</span></div>
+      <section class="panel ranking-panel">
+        <div class="panel-heading"><h2>应用消费排行</h2><span class="muted">近 {{ range }} 天　前 5 名（点）</span></div>
         <ol v-if="summary.ranking.length" class="ranking">
           <li v-for="(app, index) in summary.ranking" :key="app.id">
             <RouterLink :to="{ path: '/usage', query: { appId: app.id } }" :title="'查看 ' + (names.get(app.id) || app.id) + ' 全部流水'">
@@ -171,16 +172,16 @@ onMounted(load)
             </RouterLink>
           </li>
         </ol>
-        <p v-else class="empty">暂无已结算的应用。</p>
+        <p v-else class="empty">暂无已结算的应用。<RouterLink class="quota-link" to="/usage?tab=usage">查看调用状态</RouterLink></p>
       </section>
     </template>
 
-    <section v-if="report && !firstRun" class="panel recent-panel">
+    <section v-if="report && !firstRun" class="panel recent-panel section-divider">
       <div class="panel-heading">
         <h2>最近调用</h2>
-        <RouterLink class="quota-link" to="/usage?tab=usage">查看全部 <Icon name="arrow" :size="15" /></RouterLink>
+        <RouterLink class="quota-link" to="/usage?tab=usage">查看全部</RouterLink>
       </div>
-      <UsageTable v-if="report.recent.length" :items="report.recent" :names="names" />
+      <UsageTable v-if="report.recent.length" :items="report.recent" :names="names" recent />
       <p v-else class="empty">暂无调用记录。<RouterLink class="quota-link" to="/demo">前往调用</RouterLink></p>
     </section>
   </div>
@@ -199,44 +200,36 @@ onMounted(load)
 .grant { padding: .5rem .95rem; color: white; background: var(--primary); text-decoration: none; border-radius: var(--radius); font-size: .875rem; }
 .grant:hover { background: var(--primary-hover); color: white; }
 
-.board { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(19rem, 1fr); gap: var(--gap); align-items: start; }
+.board { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(19rem, 1fr); gap: var(--gap) 2.25rem; align-items: start; }
 
 .urgent-banner {
   grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .65rem .85rem;
-  padding: .78rem 1rem; border-radius: var(--radius);
-  background: var(--warning-soft); border: 1px solid #f0dca8; border-left: 3px solid var(--warning-border);
-  color: #5c3a0a; font-size: .87rem;
+  padding: .75rem 1rem; border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--surface); border-left: 3px solid var(--warning-border);
 }
-.urgent-icon { color: var(--warning); }
-.urgent-text { display: flex; align-items: center; flex-wrap: wrap; gap: .15rem; }
-.urgent-text strong { font-weight: 600; color: #472b05; }
-.urgent-detail { color: #6e4812; }
-.urgent-sep { opacity: .45; margin-inline: .45rem; }
-.urgent-actions { margin-left: auto; display: inline-flex; align-items: center; gap: .85rem; }
-.urgent-sub { color: #7a5219; font-size: .83rem; text-decoration: none; }
-.urgent-sub:hover { color: #472b05; text-decoration: underline; }
-.urgent-link {
-  display: inline-flex; align-items: center; gap: .25rem;
-  padding: .28rem .68rem; border-radius: 5px;
-  background: #fffbf0; border: 1px solid #e6cb85; color: #5c3a0a;
-  font-size: .84rem; font-weight: 600; text-decoration: none;
-}
-.urgent-link:hover { background: #fff6dc; color: #472b05; }
+.differences { border-color: var(--danger); }
+.difference-count { color: var(--danger); }
+.urgent-text { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
+.urgent-text strong, .urgent-link { font-weight: 600; }
+.urgent-detail { color: var(--muted); font-size: .8125rem; }
+.review-count { display: inline-flex; align-items: center; }
+.differences .review-count { padding-left: .75rem; border-left: 1px solid var(--line-strong); }
+.urgent-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: .85rem; font-size: .84rem; }
 
-.metrics {
-  grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: .25rem 0 1.4rem; border-bottom: 1px solid var(--line);
+.metrics { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.metrics > div {
+  position: relative; display: grid; container-type: inline-size; gap: .26rem;
+  padding-inline: clamp(1rem, 2vw, 1.85rem); font-size: .8125rem;
 }
-.metrics a { display: grid; container-type: inline-size; gap: .26rem; text-decoration: none; padding-inline: clamp(1rem, 2vw, 1.85rem); }
-.metrics a:first-child { padding-left: 0; }
-.metrics a + a { border-left: 1px solid var(--line); }
-.metrics span, .metrics small { color: var(--muted); display: flex; align-items: center; gap: .45rem; font-size: .84rem; }
-.metrics a:hover span { color: var(--link); }
-.metrics b { font-size: min(clamp(1.65rem, 2.2vw, 2rem), 140cqi / var(--digits, 1)); letter-spacing: -.025em; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
-.metrics small, .panel-heading .muted { font-size: .79rem; color: var(--subtle); }
+.metrics > div:first-child { padding-left: 0; }
+.metrics > div + div { border-left: 1px solid var(--line); }
+.metrics a { color: var(--muted); text-decoration: none; }
+.metrics a::after { content: ''; position: absolute; inset: 0; }
+.metrics .hint { position: relative; }
+.metrics a:hover { color: var(--link); text-decoration: underline; }
+.metrics b { font-size: min(var(--metric-size), 140cqi / var(--digits, 1)); letter-spacing: -.025em; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.metrics small, .panel-heading .muted { font-size: .8125rem; color: var(--subtle); }
 .pending { color: var(--warning); }
-.call-count { font-variant-numeric: tabular-nums; transition: color .16s; }
-.counting { color: var(--selection-text); }
 .spinning { animation: refresh-turn .48s ease-out; }
 @keyframes refresh-turn { to { transform: rotate(1turn); } }
 
@@ -244,35 +237,39 @@ onMounted(load)
 .total strong { color: var(--text); font-size: 1.1rem; margin-inline: .2rem; font-weight: 600; }
 ol { margin: 0; padding: 0; list-style: none; }
 .ranking a { display: grid; align-items: center; grid-template-columns: 1.35rem minmax(0, 1fr) auto; column-gap: .55rem; row-gap: .22rem; text-decoration: none; font-size: .87rem; }
-.ranking li + li { margin-top: .85rem; }
+.ranking li + li { margin-top: .9375rem; }
 .app { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
-.index { display: grid; place-items: center; height: 1.3rem; font-size: .76rem; background: var(--canvas); color: var(--muted); border-radius: 3px; }
+.index { display: grid; place-items: center; height: 1.3rem; font-size: .76rem; color: var(--muted); }
 .ranking strong, .ranking small { text-align: right; }
 .ranking small { color: var(--subtle); font-size: .76rem; }
-.track { grid-column: 2; height: 4px; border-radius: 0; background: var(--selected); }
+.track { grid-column: 2; height: 3px; background: var(--selected); }
 .track span { display: block; background: var(--data); height: 100%; border-radius: 0; transition: width .26s ease-out; }
 
 .recent-panel { grid-column: 1 / -1; }
+@media (min-width: 1081px) {
+  .ranking-panel { border-left: 1px solid var(--line-strong); padding-left: 1.5rem; }
+}
 
 @media (max-width: 1080px) {
-  .board { grid-template-columns: minmax(0,1fr); }
+  .board { grid-template-columns: minmax(0,1fr); row-gap: 1.4rem; }
+  .ranking-panel { border-top: 1px solid var(--line-strong); padding-top: 1.25rem; }
 }
 @media (max-width: 1400px) {
   .metrics.wide { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 1.25rem; }
-  .metrics.wide a:nth-child(3) { border-left: 0; padding-left: 0; }
+  .metrics.wide > div:nth-child(3) { border-left: 0; padding-left: 0; }
 }
 @media (max-width: 750px) {
   .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 1.25rem; }
-  .metrics a:nth-child(3) { border-left: 0; padding-left: 0; }
-  .metrics.wide a:nth-child(-n+2) { grid-column: 1 / -1; border-left: 0; padding-left: 0; }
-  .metrics b { font-size: min(1.45rem, 140cqi / var(--digits, 1)); }
-  .metrics span { font-size: .79rem; }
+  .metrics > div:nth-child(3) { border-left: 0; padding-left: 0; }
+  .metrics.wide > div:nth-child(-n+2) { grid-column: 1 / -1; border-left: 0; padding-left: 0; }
+  .urgent-banner { padding: .625rem .75rem; font-size: .8125rem; }
+  .urgent-detail { flex-basis: 100%; order: 1; font-size: .75rem; }
+  .differences .review-count { padding-left: .4rem; }
   .day, .refresh { display: none; }
   .urgent-actions { margin-left: 0; }
 }
 @media (max-width: 420px) {
-  .metrics a { padding-inline: .8rem; }
-  .metrics a:first-child, .metrics a:nth-child(3) { padding-left: 0; }
-  .metrics span .icon { display: none; }
+  .metrics > div { padding-inline: .8rem 0; }
+  .metrics .label-inline { flex-wrap: wrap; }
 }
 </style>

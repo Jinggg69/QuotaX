@@ -5,7 +5,7 @@ import { callBadgeClass, callStatusLabel, type CallRecord } from './billing'
 import { formatPoints } from './quota'
 import { errorMessage } from './api'
 import CopyValue from './CopyValue.vue'
-import CallStatusOrb from './CallStatusOrb.vue'
+import Icon from './Icon.vue'
 import ModelName from './ModelName.vue'
 import Hint from './Hint.vue'
 
@@ -96,7 +96,7 @@ async function submit() {
     </div>
   </header>
   <form class="live-workspace" @submit.prevent="submit">
-    <div class="demo-form panel">
+    <div class="demo-form panel form-surface">
       <label>QuotaX 应用 Key
         <input v-model.trim="key" autocomplete="off" type="password" placeholder="qx_ 开头的应用密钥"
           :readonly="busy || !!operation" required>
@@ -104,8 +104,8 @@ async function submit() {
       <div class="demo-params">
         <label>处理方式
           <select v-model="route" :disabled="busy || !!operation">
-            <option value="summary">文本摘要 · 按 Token 计费</option>
-            <option value="classify">文本分类 · 每次 5 点</option>
+            <option value="summary">文本摘要（按 Token 计费）</option>
+            <option value="classify">文本分类（每次 5 点）</option>
           </select>
         </label>
         <label v-if="route === 'summary'">最大输出 Token
@@ -167,11 +167,11 @@ async function submit() {
         <RouterLink class="quota-link" to="/usage?tab=usage">用量与流水</RouterLink>
       </div>
       <div v-if="busy || settled" class="call-feedback">
-        <CallStatusOrb :settled="settled" />
+        <Icon :name="busy ? 'clock' : 'check'" :class="busy ? 'waiting' : 'settled'" :size="20" />
         <div>
           <strong v-if="busy">{{ receipt ? '正在查询调用状态…' : '正在等待模型回执…' }}</strong>
-          <strong v-else class="settled">已结算<span v-if="receipt?.chargedPoints != null"> · 实扣 {{ formatPoints(receipt.chargedPoints) }} 点</span></strong>
-          <p class="muted">{{ route === 'summary' ? '文本摘要' : '文本分类' }} · <ModelName :name="model" provider="deepseek" /></p>
+          <strong v-else class="settled">已结算<span v-if="receipt?.chargedPoints != null">，实扣 {{ formatPoints(receipt.chargedPoints) }} 点</span></strong>
+          <p class="muted">{{ route === 'summary' ? '文本摘要' : '文本分类' }}　<ModelName :name="model" provider="deepseek" /></p>
         </div>
       </div>
       <template v-if="receipt">
@@ -198,17 +198,18 @@ async function submit() {
 .demo-form, .submission { min-width: 0; }
 .submission { grid-column: 1; grid-row: 2; }
 .result { grid-column: 2; grid-row: 1 / 3; overflow-wrap: anywhere; }
-.result .reserve-total { padding: .85rem; background: var(--canvas); border-radius: var(--radius); }
+.result .reserve-total { padding: .85rem; background: var(--surface); border-radius: var(--radius); }
 .panel-heading h2 { margin: 0; }
 .call-feedback { display: flex; align-items: center; gap: .85rem; margin-bottom: 1rem; }
+.call-feedback .waiting { color: var(--warning); }
 .call-feedback .settled { color: var(--success); }
 .call-feedback p { margin-top: .16rem; font-size: .8rem; }
 .reserve-total { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin-top: 1.2rem; }
-.reserve-total strong { font: 600 1.55rem var(--mono); }
+.reserve-total strong { font-weight: 600; font-size: 1.55rem; }
 .gap dt, .gap dd { color: var(--danger); font-weight: 600; }
 .remedy { margin: .8rem 0; gap: 1rem; }
 .remedy button { font-size: .88rem; }
-.answer { white-space: pre-wrap; line-height: 1.85; padding: 1rem; background: var(--canvas); border-radius: var(--radius); max-height: 42vh; overflow: auto; }
+.answer { white-space: pre-wrap; line-height: 1.85; padding: 1rem; background: var(--surface); border-radius: var(--radius); max-height: 42vh; overflow: auto; }
 dl { margin: .55rem 0; }
 dl div { display: flex; flex-wrap: wrap; gap: .4rem; justify-content: space-between; padding: .65rem 0; border-bottom: 1px solid var(--line); }
 dt { color: var(--muted); }

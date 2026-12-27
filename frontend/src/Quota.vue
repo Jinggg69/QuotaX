@@ -183,7 +183,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="grant-heading">
+    <section class="panel form-surface" aria-labelledby="grant-heading">
       <h2 id="grant-heading">发放额度</h2>
       <form class="grant-form" @submit.prevent="submitGrant">
         <div class="grant-fields">
@@ -211,15 +211,15 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="recent-grants-heading">
+    <section class="panel section-divider" aria-labelledby="recent-grants-heading">
       <div class="panel-heading quota-heading">
         <h2 id="recent-grants-heading">近期发放记录</h2>
-        <RouterLink to="/usage" class="quota-link">查看全部流水 <Icon name="arrow" :size="15" /></RouterLink>
+        <RouterLink to="/usage" class="quota-link">查看全部流水</RouterLink>
       </div>
       <div aria-live="polite">
         <p v-if="recentLoading" class="muted">正在加载发放记录…</p>
         <p v-else-if="recentError" class="error" role="alert">发放记录加载失败。{{ recentError }}</p>
-        <p v-else-if="!recent.length" class="muted">暂无发放记录</p>
+        <p v-else-if="!recent.length" class="muted">暂无发放记录。可在上方填写点数和原因，发放额度。</p>
         <LedgerTable v-else :entries="recent" grants-only />
       </div>
     </section>

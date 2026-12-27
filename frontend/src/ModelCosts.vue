@@ -85,8 +85,8 @@ onMounted(async () => {
     <p v-if="optionsError" class="error">应用选项加载失败。{{ optionsError }}</p>
     <FilterBar>
       <template #summary>
-        {{ [applied.date, appNames.get(applied.appId) || applied.appId].filter(Boolean).join(' · ') }}
-        <template v-if="applied.modelName"> · <ModelName :name="applied.modelName" /></template>
+        {{ [applied.date, appNames.get(applied.appId) || applied.appId].filter(Boolean).join('　') }}
+        <template v-if="applied.modelName">　<ModelName :name="applied.modelName" /></template>
       </template>
       <form class="usage-filters" @submit.prevent="load()">
         <label>调用日期（上海）<input v-model="filters.date" type="date" required :disabled="loading"></label>
@@ -111,10 +111,10 @@ onMounted(async () => {
       <p v-if="loading" class="muted">正在查询成本…</p>
       <p v-else-if="error" class="error" role="alert">{{ error }}</p>
       <template v-else-if="report && summary">
-        <div class="cost-total">
+        <div class="cost-total metric-strip">
           <div><span class="label-inline">DeepSeek 估算费用（元）<Hint text="仅汇总已结算且计量完整的调用。" /></span><strong :title="summary.estimatedCny === null ? undefined : '¥' + decimal(summary.estimatedCny)">{{ summary.estimatedCny === null ? '—' : money(summary.estimatedCny) }}</strong></div>
           <div class="coverage">
-            <p>{{ applied.date }} · {{ appNames.get(applied.appId) || applied.appId || '全部应用' }} · <ModelName :name="applied.modelName || '全部模型'" /></p>
+            <p>{{ applied.date }}　{{ appNames.get(applied.appId) || applied.appId || '全部应用' }}　<ModelName :name="applied.modelName || '全部模型'" /></p>
             <p>共 {{ summary.total }} 笔　已估算 {{ summary.estimated }}　依据不足 {{ summary.missing }}　待核验 {{ summary.pending }}</p>
           </div>
         </div>
@@ -160,8 +160,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.cost-total { display: flex; gap: 1rem 3rem; align-items: center; flex-wrap: wrap; margin: 1.65rem 0 .65rem; padding: 1rem 0; border-block: 1px solid var(--line); font-size: .88rem; color: var(--muted); }
-.cost-total strong { display: block; margin-top: .35rem; font: 600 clamp(1.3rem, 3vw, 1.85rem) var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.cost-total { display: flex; gap: 1rem 3rem; align-items: center; flex-wrap: wrap; margin-bottom: var(--gap); font-size: .88rem; color: var(--muted); }
+.cost-total strong { display: block; margin-top: .35rem; font-weight: 600; font-size: clamp(1.3rem, 3vw, 1.85rem); color: var(--text); overflow-wrap: anywhere; }
 .coverage { overflow-wrap: anywhere; }
 .coverage p + p { color: var(--text); margin-top: .45rem; }
 .empty { margin: 2rem 0; }

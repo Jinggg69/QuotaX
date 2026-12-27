@@ -166,7 +166,7 @@ onMounted(loadApps)
     role="tabpanel"
     aria-labelledby="tab-ledger"
   >
-    <FilterBar :summary="[appliedLedger.appId ? appName(appliedLedger.appId) : '全部记录', appliedLedger.date].filter(Boolean).join(' · ')">
+    <FilterBar :summary="[appliedLedger.appId ? appName(appliedLedger.appId) : '全部记录', appliedLedger.date].filter(Boolean).join('，')">
       <form class="ledger-filters" @submit.prevent="loadLedger">
         <div class="ledger-filter-field">
           <label for="ledger-app">应用</label>
@@ -190,7 +190,11 @@ onMounted(loadApps)
     <div aria-live="polite">
       <p v-if="loading" class="muted">正在加载额度流水…</p>
       <p v-else-if="error" class="error" role="alert">额度流水加载失败。{{ error }}</p>
-      <p v-else-if="entries.length === 0" class="empty">暂无符合条件的流水</p>
+      <p v-else-if="entries.length === 0" class="empty">
+        暂无符合条件的流水。
+        <button v-if="appliedLedger.appId || appliedLedger.date" class="link-button" @click="resetFilters">重置条件</button>
+        <RouterLink v-else class="quota-link" to="/quota">查看余额与发放</RouterLink>
+      </p>
       <LedgerTable v-else :entries="entries" />
     </div>
   </section>
@@ -203,7 +207,7 @@ onMounted(loadApps)
     aria-labelledby="tab-usage"
   >
     <FilterBar :summary="[appliedUsage.appId ? appName(appliedUsage.appId) : '全部应用', appliedUsage.date,
-      callStatusOptions.find(item => item.value === appliedUsage.status)?.label].filter(Boolean).join(' · ')">
+      callStatusOptions.find(item => item.value === appliedUsage.status)?.label].filter(Boolean).join('，')">
       <form class="usage-filters" @submit.prevent="loadUsage">
         <div class="ledger-filter-field">
           <label for="usage-app">应用</label>
@@ -243,7 +247,11 @@ onMounted(loadApps)
     <div aria-live="polite" class="sub-table">
       <p v-if="usageLoading" class="muted">正在加载调用用量…</p>
       <p v-else-if="usageError" class="error" role="alert">调用用量加载失败。{{ usageError }}</p>
-      <p v-else-if="usageList.length === 0" class="empty">暂无符合条件的调用记录</p>
+      <p v-else-if="usageList.length === 0" class="empty">
+        暂无符合条件的调用记录。
+        <button v-if="appliedUsage.appId || appliedUsage.date || appliedUsage.status" class="link-button" @click="resetUsageFilters">重置条件</button>
+        <RouterLink v-else class="quota-link" to="/demo">前往调用</RouterLink>
+      </p>
       <UsageTable v-else :items="usageList" :names="appNames" />
     </div>
   </section>

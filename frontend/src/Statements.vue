@@ -186,7 +186,7 @@ onMounted(() => {
         <p v-if="previewLoading" class="muted">正在汇总今日已结算扣费…</p>
         <p v-else-if="previewError" class="error" role="alert">今日预览加载失败。{{ previewError }}</p>
         <template v-else-if="preview">
-          <dl class="balance-summary">
+          <dl class="balance-summary metric-strip">
             <div class="balance-available">
               <dt>今日净扣费（点）</dt>
               <dd><strong>{{ formatPoints(preview.chargedPoints) }}</strong></dd>
@@ -207,7 +207,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="generate-heading">
+    <section class="panel form-surface" aria-labelledby="generate-heading">
       <h2 id="generate-heading">手动出账</h2>
       <form class="generate-form" @submit.prevent="submitGenerate">
         <label>入账日（上海，仅支持已结束日期）
@@ -226,7 +226,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="statements-heading">
+    <section class="panel section-divider" aria-labelledby="statements-heading">
       <h2 id="statements-heading">历史日账单</h2>
       <div aria-live="polite">
         <p v-if="statementsLoading" class="muted">正在加载日账单列表…</p>
@@ -267,7 +267,7 @@ onMounted(() => {
       </div>
     </section>
   </div>
-  <Overlay v-if="selectedBill" kind="wide" :title="'账单明细 · ' + selectedBill.bookDay" @close="closeBill">
+  <Overlay v-if="selectedBill" kind="wide" :title="'账单明细　' + selectedBill.bookDay" @close="closeBill">
     <div class="heading-inline">
       <span :class="statusBadgeClass(selectedBill.status)">{{ statementStatusLabel(selectedBill.status) }}</span>
       <span>合计 <strong>{{ formatPoints(selectedBill.chargedPoints) }}</strong> 点</span>

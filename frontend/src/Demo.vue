@@ -209,7 +209,7 @@ onMounted(() => {
     </div>
   </header>
 
-  <div class="balance-strip" aria-live="polite">
+  <div class="balance-strip metric-strip" aria-live="polite">
     <p v-if="balanceLoading" class="muted">正在读取余额…</p>
     <p v-else-if="balanceError" class="error" role="alert">余额读取失败。{{ balanceError }}</p>
     <template v-else-if="balance">
@@ -250,7 +250,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="demo-form-heading">
+    <section class="panel form-surface" aria-labelledby="demo-form-heading">
       <h2 id="demo-form-heading">发起模拟调用</h2>
       <p v-if="appsError" class="error" role="alert">应用列表加载失败。{{ appsError }}</p>
       <p v-else-if="!appsLoading && !apps.length" class="muted">
@@ -388,7 +388,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section v-if="history.length" class="panel" aria-labelledby="demo-history-heading">
+    <section v-if="history.length" class="panel section-divider" aria-labelledby="demo-history-heading">
       <h2 id="demo-history-heading">本次会话调用记录</h2>
       <div class="table-wrap ledger-table" tabindex="0" role="region" aria-label="本次会话调用记录">
         <table class="records" aria-label="本次会话调用记录">
@@ -424,7 +424,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.balance-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; padding-bottom: 1.25rem; margin-bottom: var(--gap); border-bottom: 1px solid var(--line); }
+.balance-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; margin-bottom: var(--gap); }
 .version-note { font-size: .8rem; }
 .preset-btn[aria-pressed=true] { border-color: var(--accent); background: var(--selected); }
 .est-note { font-size: .84rem; display: inline-flex; align-items: center; }

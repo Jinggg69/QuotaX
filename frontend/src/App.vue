@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { api, ApiError, change, errorMessage } from './api'
 import { useRoute } from 'vue-router'
 import LiveCall from './LiveCall.vue'
@@ -9,6 +9,7 @@ import Overlay from './Overlay.vue'
 import SideNav from './SideNav.vue'
 import { setOpen, refreshOpen } from './openDifferences'
 import { refreshQuotaBalance, setQuotaBalance } from './quotaState'
+import { refreshBudgetAlerts, setUnreadBudgetAlerts } from './costBudget'
 
 const props = defineProps<{ sections: readonly NavEntry[] }>()
 const route = useRoute()
@@ -24,6 +25,24 @@ const username = ref('')
 const password = ref('')
 const busy = ref(true)
 const error = ref('')
+
+// 登录期间刷新预算预警角标，切到后台时暂停，退出后清空共享状态。
+watch(operator, (name, _, onCleanup) => {
+  if (!name) return
+  // 预算页自行同步明细和计数，其他页面只查询未读数。
+  const refresh = () => {
+    if (!document.hidden && route.path !== '/cost-budget') void refreshBudgetAlerts()
+  }
+  refresh()
+  const timer = window.setInterval(refresh, 60000)
+  document.addEventListener('visibilitychange', refresh)
+  // 清理会话的定时任务及过期回包。
+  onCleanup(() => {
+    window.clearInterval(timer)
+    document.removeEventListener('visibilitychange', refresh)
+    setUnreadBudgetAlerts()
+  })
+})
 
 const title = computed(() => liveModel.value && route.path === '/demo'
   ? 'AI 调用' : props.sections.find(item => item.path === route.path)?.title)
@@ -127,27 +146,8 @@ async function logout() {
   </div>
   <main v-else class="login">
     <div v-if="ready" class="login-card">
-      <section class="login-side" aria-hidden="true">
-        <div>
-          <div class="brand">Quota<span>X</span></div>
-          <div class="login-copy">
-            <h2>面向多应用的 AI 额度管控与账务对账台</h2>
-            <p>统一管理共享额度池、调用预占结算、分时成本估算与每日账单核对。</p>
-          </div>
-          <div class="login-visual">
-            <div class="lv-head"><span>共享额度池</span><strong>预占 · 结算 · 对账</strong></div>
-            <div class="lv-bar"><span class="lv-avail" /><span class="lv-held" /></div>
-            <div class="lv-rows">
-              <div><span>额度预占</span><code>实时冻结与释放</code></div>
-              <div><span>成本估算</span><code>峰谷分时单价</code></div>
-              <div><span>每日账单</span><code>自动核对与审批</code></div>
-            </div>
-          </div>
-        </div>
-        <div class="login-foot">QuotaX Admin Console</div>
-      </section>
       <form class="login-form" @submit.prevent="login">
-        <div class="brand login-mobile-brand">Quota<span>X</span></div>
+        <div class="brand">Quota<span>X</span></div>
         <h1>登录管理台</h1>
         <p class="login-sub muted">使用运营账号进入工作台</p>
         <label>用户名<input v-model.trim="username" name="username" autocomplete="username" placeholder="输入运营账号" required></label>

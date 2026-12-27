@@ -54,7 +54,7 @@ onBeforeUnmount(() => dialog.value?.close())
 }
 .wide { width: min(860px, 100%); }
 .menu { inset: 0 auto 0 0; width: min(310px, 90vw); --shift: -100%; }
-.confirm { margin: auto; inset: 0; height: fit-content; max-height: 90dvh; width: min(420px, 92vw); border-radius: 12px; --shift: 0; --scale: .97; }
+.confirm { margin: auto; inset: 0; height: fit-content; max-height: 90dvh; width: min(420px, 92vw); border-radius: var(--surface-radius); --shift: 0; --scale: .97; }
 .overlay-inner { height: 100%; display: flex; flex-direction: column; }
 .overlay-heading { display: flex; justify-content: space-between; padding: 1rem var(--pad); align-items: center; border-bottom: 1px solid var(--line); gap: .75rem; }
 .overlay-heading h2 { margin: 0; font-size: 1.1rem; }

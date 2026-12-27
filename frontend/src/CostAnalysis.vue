@@ -29,6 +29,13 @@ const names = computed(() => new Map(apps.value.map(app => [app.id, app.name])))
 const models = ref<string[]>([])
 const report = ref<CostAnalysis>()
 const summary = computed(() => report.value?.summary)
+// 大额费用和高用量的数字较长，减少每行指标数以保留完整读数。
+const wideMetrics = computed(() => {
+  const value = summary.value
+  if (!value) return false
+  return [value.inputTokens, value.outputTokens, value.chargedPoints, String(value.total), money(value.estimatedCny)]
+    .some(amount => amount.length > 9)
+})
 const previous = ref<CostMetrics>()
 const comparing = ref(false)
 const affected = computed(() => report.value?.trend.filter(day => day.metrics.pending || day.metrics.missing) ?? [])
@@ -156,7 +163,7 @@ onUnmounted(() => request?.abort())
   </header>
   <FilterBar>
     <template #summary>
-      {{ names.get(applied.appId) || applied.appId || '全部应用' }} · <ModelName :name="applied.modelName || '全部模型'" />
+      {{ names.get(applied.appId) || applied.appId || '全部应用' }}　<ModelName :name="applied.modelName || '全部模型'" />
     </template>
     <form class="filters" @submit.prevent="load">
       <label>开始日期（上海）<input type="date" v-model="filters.startDate" required min="1970-01-01" max="2038-12-31"></label>
@@ -190,7 +197,7 @@ onUnmounted(() => request?.abort())
       <p class="muted">可更换日期或重置筛选条件。试算和本地模拟调用不计入成本。</p>
     </div>
     <template v-else>
-      <dl class="overview">
+      <dl class="overview metric-strip" :class="{ wide: wideMetrics }">
         <div>
           <dt><span class="label-inline">估算费用（元）<Hint text="汇总保留 2 位小数，悬停或查看明细可见完整精度。" /></span></dt>
           <dd :title="yuan(summary.estimatedCny)">{{ money(summary.estimatedCny) }}</dd>
@@ -208,7 +215,7 @@ onUnmounted(() => request?.abort())
         </div>
         <div>
           <dt>已结算 Token</dt><dd>{{ formatPoints(BigInt(summary.inputTokens) + BigInt(summary.outputTokens)) }}</dd>
-          <small>输入 {{ formatPoints(summary.inputTokens) }} · 输出 {{ formatPoints(summary.outputTokens) }}</small>
+          <small>输入 {{ formatPoints(summary.inputTokens) }}，输出 {{ formatPoints(summary.outputTokens) }}</small>
           <small v-if="comparison" class="change">较上期 {{ comparison.tokens }}</small>
         </div>
         <div>
@@ -223,7 +230,7 @@ onUnmounted(() => request?.abort())
         <div class="days">
           <RouterLink v-for="day in affected" :key="day.date" class="quota-link"
             :to="{ path: '/model-costs', query: { date: day.date, appId: applied.appId, modelName: applied.modelName } }">
-            {{ day.date }} · 依据不足 {{ day.metrics.missing }} 笔 · 待核验 {{ day.metrics.pending }} 笔
+            {{ day.date }}　依据不足 {{ day.metrics.missing }} 笔，待核验 {{ day.metrics.pending }} 笔
             <Icon name="right" :size="15" />
           </RouterLink>
         </div>
@@ -233,7 +240,7 @@ onUnmounted(() => request?.abort())
         <div v-for="dimension in (['applications', 'models'] as const)" :key="dimension" class="breakdown-col">
           <div class="panel-heading">
             <h2>{{ dimension === 'applications' ? '应用费用排行' : '模型费用占比' }}</h2>
-            <small>{{ dimension === 'applications' ? '前 10 名 · 点击可筛选' : '按请求模型' }}</small>
+            <small>{{ dimension === 'applications' ? '前 10 名，点击可筛选' : '按请求模型' }}</small>
           </div>
           <p v-if="!report[dimension].length" class="muted">暂无可估算的费用。</p>
           <ol v-else>
@@ -242,7 +249,7 @@ onUnmounted(() => request?.abort())
                 @click="narrow(dimension === 'applications' ? 'appId' : 'modelName', item.key)">
                 <span class="rank" v-if="dimension === 'applications'">{{ index + 1 }}</span>
                 <span v-if="dimension === 'applications'" class="label">{{ names.get(item.key) || item.key }}</span>
-                <ModelName v-else class="label mono" :name="item.key" />
+                <ModelName v-else class="label" :name="item.key" />
                 <span class="amount" :title="yuan(item.estimatedCny)">{{ money(item.estimatedCny) }}</span>
                 <small>{{ item.estimated }} 笔</small>
                 <span class="track" aria-hidden="true"><span :style="{ width: (item.sharePercent || '0') + '%' }" /></span>
@@ -258,35 +265,38 @@ onUnmounted(() => request?.abort())
 
 <style scoped>
 .page-title { align-items: center; margin-bottom: 1.15rem; }
-.filters { display: grid; align-items: end; grid-template-columns: repeat(2,minmax(9rem,1fr)) repeat(2,minmax(0,1.25fr)) auto; gap: .75rem; font-size: .9rem; padding-bottom: 1.2rem; margin-bottom: 1.15rem; border-bottom: 1px solid var(--line); }
+.filters { display: grid; align-items: end; grid-template-columns: repeat(2,minmax(9rem,1fr)) repeat(2,minmax(0,1.25fr)) auto; gap: .75rem; font-size: .9rem; }
 .filters label { min-width: 0; }
 .analysis { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .empty { margin-block: 1rem; padding-block: 2.25rem; }
-.overview { display: grid; grid-template-columns: 1.15fr .85fr 1fr 1fr; padding: .2rem 0 1.25rem; margin: 0 0 var(--gap); border-bottom: 1px solid var(--line); }
+.overview { display: grid; grid-template-columns: 1.15fr .85fr 1fr 1fr; margin: 0 0 var(--gap); }
 .overview div { padding-inline: 1.35rem; min-width: 0; }
 .overview div:first-child { padding-left: 0; }
 .overview div + div { border-left: 1px solid var(--line); }
 .overview div:last-child { padding-right: 0; }
 .overview dt, small { font-size: .83rem; color: var(--muted); }
-.overview dd { font-size: clamp(1.3rem, 1.85vw, 1.72rem); font-weight: 700; letter-spacing: -.02em; margin: .35rem 0 .25rem; line-height: 1.25; }
+.overview dd { font-size: clamp(1.5rem, 2vw, 2rem); font-weight: 600; letter-spacing: -.02em; margin: .35rem 0 .25rem; line-height: 1.25; }
 .overview small { display: block; }
 .change { margin-top: .22rem; font-size: .78rem; }
-.notice-bar { margin: 0 0 var(--gap); font-size: .85rem; border: 1px solid #f0dca8; border-left: 3px solid var(--warning-border); }
+.notice-bar { margin: 0 0 var(--gap); font-size: .85rem; background: var(--surface); border-left: 3px solid var(--warning-border); }
 .notice-bar summary { cursor: pointer; }
 .days { margin-top: .8rem; display: grid; gap: .55rem; max-height: 14rem; overflow-y: auto; }
 .days a { width: fit-content; }
 
-.breakdowns { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); padding: 0; margin-block: var(--gap); }
-.breakdown-col { padding: var(--pad); min-width: 0; }
+.breakdowns { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); border-top: 1px solid var(--line-strong); margin-block: var(--gap); }
+.breakdown-col { padding-block: var(--gap); min-width: 0; }
+@media (min-width: 961px) {
+  .breakdown-col:first-child { padding-right: var(--gap); }
+  .breakdown-col:last-child { padding-left: var(--gap); }
+}
 .breakdown-col + .breakdown-col { border-left: 1px solid var(--line); }
 h2 { margin: 0; }
 ol { padding: 0; margin: 0; list-style: none; }
 .group { display: grid; width: 100%; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .38rem .7rem; padding: .72rem .35rem; font-size: .9rem; color: var(--text); text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
 li:last-child .group { border-bottom: 0; }
 .group:hover { background: var(--hover); }
-.rank { color: var(--subtle); font-family: var(--mono); font-size: .8rem; }
+.rank { color: var(--subtle); font-size: .8rem; }
 .label { font-weight: 500; }
-.label.mono { font-family: var(--mono); font-size: .84rem; }
 .label:first-child { grid-column: 1 / 3; }
 .amount, .share { grid-column: 3; text-align: right; }
 .amount { font-weight: 600; }
@@ -294,6 +304,12 @@ li:last-child .group { border-bottom: 0; }
 .track { height: 4px; background: var(--selected); border-radius: 0; }
 .track span { display: block; height: 100%; background: var(--data); border-radius: 0; }
 
+.overview.wide { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 1.25rem; }
+.overview.wide div:nth-child(odd) { border-left: 0; padding-left: 0; }
+@media (max-width: 760px) {
+  .overview.wide { grid-template-columns: minmax(0, 1fr); }
+  .overview.wide div { border-left: 0; padding-inline: 0; }
+}
 @media (max-width: 1160px) {
   .filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .overview { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 1.25rem; }
@@ -309,7 +325,7 @@ li:last-child .group { border-bottom: 0; }
   .filters input, .filters select { padding-inline: var(--model-padding, .35rem) .35rem; font-size: .8rem; }
   .overview div { padding-inline: .7rem; }
   .overview div:nth-child(2) { padding-right: 0; }
-  .overview dd { font-size: 1.15rem; }
+  .overview dd { font-size: 1.25rem; }
   .overview small { font-size: .76rem; }
   .filters .ledger-actions { grid-column: 1 / -1; }
 }

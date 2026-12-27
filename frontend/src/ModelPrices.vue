@@ -57,8 +57,8 @@ async function publish() {
     </div>
     <p v-if="published" role="status" class="success">已发布 <ModelName :name="published.modelName" /> 的 {{ published.effectiveDate }} 价格版本。</p>
     <form v-if="draft" @submit.prevent="confirming = true">
-      <fieldset :disabled="saving">
-        <legend>新增版本 · <ModelName :name="draft.modelName" /><Hint text="单价为非负数，整数和小数各最多 6 位。新价格从生效日零点起适用，历史估算保持不变。" /></legend>
+      <fieldset class="form-surface" :disabled="saving">
+        <legend>新增版本　<ModelName :name="draft.modelName" /><Hint text="单价为非负数，整数和小数各最多 6 位。新价格从生效日零点起适用，历史估算保持不变。" /></legend>
         <div class="metadata">
           <label>生效日期（上海）<input v-model="draft.effectiveDate" type="date" required :min="tomorrow" max="2038-12-31"></label>
           <label>价格来源<input v-model.trim="draft.source" required maxlength="128" placeholder="如供应商调价公告"></label>
@@ -109,7 +109,7 @@ async function publish() {
 </template>
 
 <style scoped>
-fieldset { margin: 1.4rem 0; padding: 1rem; min-width: 0; border: 1px solid var(--line); display: grid; gap: 1rem; }
+fieldset { margin: 1.4rem 0; min-width: 0; border: 0; display: grid; gap: 1rem; }
 legend { padding-inline: .5rem; font-weight: 600; }
 .metadata, .rate-grid { display: grid; align-items: center; gap: .75rem; max-width: 40rem; font-size: .9rem; }
 .metadata { grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
@@ -123,7 +123,7 @@ legend { padding-inline: .5rem; font-weight: 600; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem 1rem; padding-block: 1rem; border-top: 1px solid var(--line); }
   tr { display: contents; }
-  td { border: 0; padding: .2rem 0; font-size: .85rem; white-space: normal; overflow-wrap: anywhere; }
+  td { height: auto; border: 0; padding: .2rem 0; font-size: .85rem; white-space: normal; overflow-wrap: anywhere; }
   .current .price-model { border-left: none; }
   .price-model { grid-area: 1 / 1 / 2 / 3; padding-right: 6rem; font-weight: 600; }
   .price-model p { font-weight: 400; color: var(--muted); }

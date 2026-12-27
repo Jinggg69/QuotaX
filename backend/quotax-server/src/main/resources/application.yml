@@ -33,6 +33,9 @@ mybatis-plus:
   global-config:
     banner: false
 quotax:
+  cost-budget:
+    scan-enabled: ${QUOTAX_COST_BUDGET_SCAN_ENABLED:true}
+    fixed-delay-ms: ${QUOTAX_COST_BUDGET_DELAY_MS:60000}
   provider:
     type: ${QUOTAX_PROVIDER_TYPE:mock}
     deepseek:

@@ -1,0 +1,215 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { yuan } from './analysis'
+import { errorMessage } from './api'
+import { formatShanghaiTime, shanghaiToday } from './billing'
+import { fetchBudget, progressWidth, warningAmount, type BudgetReport } from './costBudget'
+import BudgetAlerts from './BudgetAlerts.vue'
+import BudgetSettings from './BudgetSettings.vue'
+import Icon from './Icon.vue'
+import ModelName from './ModelName.vue'
+
+const date = ref(shanghaiToday())
+const today = ref(date.value)
+const report = ref<BudgetReport>()
+const policy = computed(() => report.value?.budget)
+const editing = ref(false)
+const loading = ref(false)
+const checking = ref(false)
+const error = ref('')
+const notice = ref('')
+const refresh = ref(0)
+const header = ref<HTMLElement>()
+const sources = ['estimated', 'confirmed'] as const
+let request: AbortController | undefined
+let timer: number
+
+// 日期切换和主动检查共用请求保护，轮询期间保留当前可读内容。
+async function load(day: string, check = false, background = false) {
+  if (!day || checking.value) return
+  request?.abort()
+  request = new AbortController()
+  const { signal } = request
+  date.value = day
+  loading.value = true
+  checking.value = check
+  if (!background) notice.value = ''
+  error.value = ''
+  if (report.value?.date !== day) report.value = undefined
+  try {
+    const result = await fetchBudget(day, check, signal)
+    if (signal.aborted) return
+    report.value = result
+    if (check) {
+      notice.value = result.monitoringEnabled ? '费用已重新检查，预警记录已刷新。' : '当前预警已暂停，仅刷新费用。'
+      refresh.value++
+    }
+  } catch (failure) {
+    if (!signal.aborted) error.value = errorMessage(failure)
+  } finally {
+    if (!signal.aborted) loading.value = checking.value = false
+  }
+}
+
+// 从通知记录定位当天的预算，保留全局通知筛选状态。
+function showDay(day: string) {
+  if (checking.value) return
+  void load(day)
+  header.value?.focus({ preventScroll: true })
+  header.value?.scrollIntoView({ block: 'start' })
+}
+
+// 预算设置只生效于今天及以后，保存后直接展示后端已检查的报告。
+function saved(result: BudgetReport) {
+  editing.value = false
+  report.value = result
+  today.value = date.value = result.date
+  error.value = ''
+  notice.value = result.budget?.enabled ? '日预算已保存，已检查今天的费用。' : '预警已暂停，已有记录仍可查看。'
+  refresh.value++
+}
+
+// 可见页面按分钟更新，跨上海午夜自动切换今天，历史回看不跳转。
+function poll() {
+  if (document.hidden || editing.value || loading.value) return
+  const follow = date.value === today.value
+  today.value = shanghaiToday()
+  void load(follow ? today.value : date.value, false, true)
+  refresh.value++
+}
+
+// 初次读取今天的预算及计量，并注册可见性刷新。
+onMounted(() => {
+  void load(date.value)
+  timer = window.setInterval(poll, 60000)
+  document.addEventListener('visibilitychange', poll)
+})
+// 退出页面后停止轮询，丢弃尚未完成的查询。
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  document.removeEventListener('visibilitychange', poll)
+  request?.abort()
+})
+</script>
+
+<template>
+  <header ref="header" tabindex="-1" class="page-title panel-heading">
+    <div>
+      <h1>成本预算</h1>
+      <p class="muted field-hint"><ModelName name="DeepSeek" provider="deepseek" />　全部应用共享日预算</p>
+    </div>
+    <div class="ledger-actions">
+      <button v-if="policy?.enabled && report?.monitoringEnabled" class="secondary" :disabled="loading" @click="load(date, true)">
+        <Icon name="refresh" :size="16" />{{ checking ? '检查中…' : '立即检查' }}
+      </button>
+      <button v-if="date === today" :disabled="loading || !report" @click="editing = true">设置日预算</button>
+      <button v-else :disabled="checking" @click="showDay(today)">返回今天</button>
+    </div>
+  </header>
+
+  <section class="panel" aria-label="预算使用情况">
+    <div class="panel-heading toolbar">
+      <label>费用日期（上海）<input type="date" :value="date" min="1970-01-01" :max="today" :disabled="checking"
+        @change="load(($event.target as HTMLInputElement).value || today)"></label>
+      <span v-if="policy" class="muted">V{{ policy.version }}　{{ policy.operatorName }} 于 {{ formatShanghaiTime(policy.updatedAt) }} 设置</span>
+    </div>
+    <p v-if="error" class="error" role="alert">{{ error }} <button class="quiet" @click="load(date)">重试</button></p>
+    <p v-if="!report && loading" class="muted" role="status">正在加载预算…</p>
+    <template v-if="report">
+      <p v-if="notice" role="status" class="receipt"><Icon name="check" :size="16" />{{ notice }}</p>
+      <div v-if="!policy" class="form-surface intro">
+        <h2>{{ date === today ? '尚未设置日预算' : '该日期没有生效的预算' }}</h2>
+        <p class="muted">设置预算后，费用达到提醒比例和预算上限时会产生站内预警。预警不会阻断调用。</p>
+      </div>
+      <div v-else class="metric-strip summary">
+        <div><span>日预算</span><strong>{{ yuan(policy.dailyCny) }}</strong></div>
+        <div><span>提前提醒 · {{ policy.warningPercent }}%</span><strong>{{ yuan(warningAmount(policy.dailyCny, policy.warningPercent)) }}</strong></div>
+        <div>
+          <span>{{ date === today ? '预警状态' : '当日预警状态' }}</span>
+          <p :class="policy.enabled ? 'enabled' : 'muted'">{{ policy.enabled ? '已启用' : '已暂停' }}</p>
+        </div>
+      </div>
+      <p v-if="date !== today && policy?.enabled && !report.monitoringEnabled" class="warning">
+        当前预警已暂停。历史费用仍按当天的预算展示，暂停期间不产生新预警。
+      </p>
+
+      <div class="comparison">
+        <article v-for="source in sources" :key="source">
+          <div class="panel-heading">
+            <h2>{{ source === 'estimated' ? '本地估算费用' : '供应商确认费用' }}</h2>
+            <RouterLink v-if="source === 'estimated'" class="quota-link" :to="{ path: '/model-costs', query: { date } }">查看模型成本</RouterLink>
+            <RouterLink v-else-if="date !== today" class="quota-link" :to="{ path: '/provider-bills', query: { date } }">查看供应商账单</RouterLink>
+          </div>
+          <div class="amount" :class="report[source].level">
+            <strong>{{ yuan(report[source].amountCny) }}</strong>
+            <span v-if="report[source].usedPercent !== null">
+              {{ report[source].level === 'LIMIT' ? '预算已用尽' : report[source].level === 'WARNING' ? '达到提醒线' : '已使用' }}
+              {{ report[source].usedPercent }}%
+            </span>
+          </div>
+          <div v-if="policy?.enabled" class="track" :class="[report[source].level, { unknown: report[source].amountCny === null }]" aria-hidden="true">
+            <div :style="{ width: progressWidth(report[source].usedPercent) }"></div>
+            <i :style="{ left: policy.warningPercent + '%' }"></i>
+          </div>
+          <p v-if="report[source].remainingCny !== null">
+            {{ report[source].remainingCny?.startsWith('-') ? '超出预算' : '剩余预算' }}
+            {{ yuan(report[source].remainingCny?.replace(/^-/, '') ?? null) }}
+          </p>
+          <p v-if="source === 'estimated'" class="field-hint muted">
+            已估算 {{ report.estimatedCount }} 笔　
+            <span :class="{ caution: report.missingCount }">依据不足 {{ report.missingCount }} 笔</span>　
+            待核验 {{ report.pendingCount }} 笔
+          </p>
+          <p v-else class="field-hint muted">
+            {{ report.billVersion === null ? (date === today ? '当天结束后可导入供应商账单。' : '当天尚未导入供应商账单。')
+              : '账单 V' + report.billVersion + (report.confirmed.amountCny === null ? ' 暂无整日确认金额。' : ' 已完成整日核对。') }}
+          </p>
+        </article>
+      </div>
+      <p class="muted field-hint">两种费用分别与日预算比较，不相加。缺少依据的调用未计入估算，破折号表示暂无金额。</p>
+    </template>
+  </section>
+
+  <BudgetAlerts :refresh="refresh" @day="showDay" />
+  <BudgetSettings v-if="editing && report" :current="report.budget" @close="editing = false"
+    @saved="saved" @reload="editing = false; load(today)" />
+</template>
+
+<style scoped>
+.page-title { scroll-margin-top: 4rem; }
+.page-title:focus { outline: none; }
+.page-title .field-hint { margin-top: .35rem; }
+.toolbar { color: var(--muted); font-size: .82rem; }
+.toolbar label { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
+.toolbar input { width: auto; }
+.receipt { margin: .5rem 0 1rem; color: var(--success); }
+.intro h2 { margin-bottom: .4rem; }
+.summary { display: grid; grid-template-columns: 1fr 1fr .7fr; }
+.summary > div + div, article + article { border-left: 1px solid var(--line); padding-left: var(--pad); }
+.summary > div, article { min-width: 0; padding-right: 1rem; overflow-wrap: anywhere; }
+.summary span { color: var(--muted); font-size: .83rem; }
+.summary strong, .amount strong { display: block; margin-top: .28rem; line-height: 1.3; font-weight: 600; font-size: clamp(1.25rem, 2.1vw, 1.75rem); }
+.summary p { margin-top: .45rem; font-weight: 600; }
+.enabled, .receipt { display: flex; align-items: center; gap: .45rem; color: var(--success); }
+.enabled::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.comparison { display: grid; grid-template-columns: 1fr 1fr; padding-block: 1.45rem; border-bottom: 1px solid var(--line-strong); }
+article:last-child { padding-right: 0; }
+article .panel-heading { margin-bottom: .55rem; }
+.amount { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem; color: var(--selection-text); }
+.amount strong { font-size: 1.4rem; color: var(--text); }
+.track { position: relative; background: var(--selected); color: var(--data); height: .55rem; margin: 1rem 0; }
+.track > div { height: 100%; background: currentColor; }
+.track i { position: absolute; top: -5px; bottom: -5px; border-left: 1px dashed var(--text); }
+.track.unknown { background: transparent; border-block: 1px dashed var(--line-strong); }
+.unknown i { display: none; }
+.WARNING, .caution { color: var(--warning); }
+.LIMIT { color: var(--danger); }
+@media (max-width: 740px) {
+  .summary { grid-template-columns: 1fr 1fr; row-gap: 1rem; }
+  .summary > div:last-child { grid-column: 1 / -1; border: 0; padding: 0; display: flex; align-items: center; gap: .75rem; }
+  .summary p { margin: 0; }
+  .comparison { grid-template-columns: 1fr; padding-block: 1.2rem; }
+  article { padding: 0; }
+  article + article { padding: 1rem 0 0; margin-top: 1rem; border-left: none; border-top: 1px solid var(--line); }
+}
+</style>

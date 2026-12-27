@@ -1,0 +1,60 @@
+package com.quotax.server.providerbilling;
+
+import java.security.Principal;
+import java.time.LocalDate;
+import java.util.List;
+
+import com.quotax.common.ApiPaths;
+import com.quotax.common.ProviderBillConstants;
+import com.quotax.common.SecurityConstants;
+import com.quotax.pojo.dto.ProviderBillDTO;
+import com.quotax.pojo.dto.ProviderBillReviewDTO;
+import com.quotax.pojo.vo.ProviderBillSummaryVO;
+import com.quotax.pojo.vo.ProviderBillVO;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping(ApiPaths.ADMIN_V1 + ProviderBillConstants.PATH)
+@SecurityRequirement(name = SecurityConstants.OPERATOR_SESSION_SCHEME)
+class ProviderBillController {
+    private final ProviderBillService bills;
+
+    // 注入供应商账单服务。
+    ProviderBillController(ProviderBillService bills) {
+        this.bills = bills;
+    }
+
+    // 导入完整单日账单，并立即与本地成本快照核对。
+    @PostMapping
+    ProviderBillVO upload(Principal operator, @Valid @RequestBody ProviderBillDTO bill) {
+        return bills.upload(operator.getName(), bill);
+    }
+
+    // 按账单日范围查询概览，可仅查看仍有待处理差异的日期。
+    @GetMapping
+    List<ProviderBillSummaryVO> list(@RequestParam LocalDate startDate, @RequestParam LocalDate endDate,
+                                     @RequestParam(defaultValue = "false") boolean openOnly) {
+        return bills.list(startDate, endDate, openOnly);
+    }
+
+    // 查询指定日期的当前或历史核对结果。
+    @GetMapping(ProviderBillConstants.DAY)
+    ProviderBillVO get(@PathVariable LocalDate date, @RequestParam(required = false) Integer version) {
+        return bills.get(date, version);
+    }
+
+    // 在待核验调用处理完毕后重新汇总当前账单。
+    @PostMapping(ProviderBillConstants.RECHECK)
+    ProviderBillVO recheck(Principal operator, @PathVariable LocalDate date) {
+        return bills.recheck(operator.getName(), date);
+    }
+
+    // 记录运营人员对单个模型差异的确认依据。
+    @PostMapping(ProviderBillConstants.REVIEW)
+    ProviderBillVO review(Principal operator, @PathVariable LocalDate date,
+                          @Valid @RequestBody ProviderBillReviewDTO review) {
+        return bills.review(operator.getName(), date, review);
+    }
+}

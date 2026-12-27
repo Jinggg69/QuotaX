@@ -145,7 +145,7 @@ function revoke(app: Application, key: Key) {
                 <span :class="key.revokedAt ? 'badge badge-neutral' : 'badge badge-success'">{{ key.revokedAt ? '已吊销' : '有效' }}</span>
               </td>
               <td class="num" data-label="操作">
-                <button v-if="selected && !key.revokedAt" class="link-button revoke" :disabled="busy"
+                <button v-if="selected && !key.revokedAt" class="quiet revoke" :disabled="busy"
                   @click="error = ''; revoking = key">吊销</button>
                 <span v-else class="muted">—</span>
               </td>
@@ -181,6 +181,7 @@ function revoke(app: Application, key: Key) {
 
 <style scoped>
 .app-grid { display: grid; grid-template-columns: minmax(14rem, .8fr) minmax(0, 2.2fr); gap: var(--gap); align-items: start; }
+.app-grid > :first-child { padding-right: var(--gap); border-right: 1px solid var(--line); }
 .app-list { margin: .75rem 0 0; padding: 0; max-height: 58vh; overflow-y: auto; list-style: none; }
 .app-choice { display: flex; justify-content: space-between; width: 100%; padding: .72rem; color: var(--text); background: transparent; text-align: left; overflow-wrap: anywhere; }
 .app-choice:hover { background: var(--hover); }
@@ -191,7 +192,8 @@ function revoke(app: Application, key: Key) {
 .search .icon { position: absolute; top: .7rem; left: .7rem; color: var(--subtle); }
 .issued { display: grid; gap: .75rem; }
 .issued input { font-family: var(--mono); }
-.revoke { color: var(--danger); }
+.revoke { color: var(--danger); border-color: currentColor; }
+.revoke:hover:not(:disabled) { background: var(--danger-soft); border-color: currentColor; }
 @container (min-width: 510px) and (max-width: 715px) {
   .records, .records tbody { display: table; width: 100%; }
   .records tbody { display: table-row-group; }
@@ -203,6 +205,7 @@ function revoke(app: Application, key: Key) {
 }
 @media (max-width: 800px) {
   .app-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-grid > :first-child { padding: 0 0 var(--gap); border: 0; border-bottom: 1px solid var(--line); }
   .app-list { max-height: 10rem; }
 }
 </style>

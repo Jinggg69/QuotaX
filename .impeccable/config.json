@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-12-23T06:44:02.507Z",
         "reason": "Codex review: the 3px translucent stroke on .liquid i:last-child draws a moving wave highlight clipped inside the 40px waiting orb. It rotates during the wave animation and fades on settlement."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/src/style.css"
+        ],
+        "createdAt": "2026-12-27T07:02:06.430Z",
+        "reason": "Codex review: docs/admin-visual-direction.md line 184 specifies a left rule and text for the temporary grant success status in Quota.vue, not a decorative card."
       }
     ]
   }

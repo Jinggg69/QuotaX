@@ -3,11 +3,14 @@ package com.quotax.server.cost;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.quotax.common.CostBudgetConstants.Dimension;
 import com.quotax.common.ModelCostConstants;
+import com.quotax.pojo.entity.CostAlertSourceEntity;
 import com.quotax.pojo.entity.CostGroupEntity;
 import com.quotax.pojo.entity.CostMetricsEntity;
 import com.quotax.pojo.vo.CostAnalysisVO;
@@ -25,6 +28,32 @@ public class CostAnalysisService {
     // 注入分析查询接口，所有指标均来自历史调用与成本快照。
     CostAnalysisService(CostAnalysisMapper mapper) {
         this.mapper = mapper;
+    }
+
+    // 预算检查沿用成本分析的日统计，不额外查询排行和模型占比。
+    @Transactional(readOnly = true)
+    public List<CostMetricsEntity> dailyMetrics(LocalDate start, LocalDate end) {
+        return mapper.daily(ModelCostService.costQuery(start, end, null, null, 0)).stream()
+                .filter(row -> row.day() != null).toList();
+    }
+
+    // 仅在估算预警首次越线时读取同一事务快照下的应用前十和完整模型分组。
+    @Transactional(readOnly = true)
+    public List<CostAlertSourceEntity> alertSources(LocalDate day) {
+        var query = ModelCostService.costQuery(day, day, null, null, 0);
+        var sources = new ArrayList<CostAlertSourceEntity>();
+        addSources(sources, Dimension.APPLICATION, mapper.applications(query, ModelCostConstants.APPLICATION_RANK_LIMIT));
+        addSources(sources, Dimension.MODEL, mapper.models(query));
+        return sources;
+    }
+
+    // 分维度保留同额时的稳定排序及未舍入金额。
+    private static void addSources(List<CostAlertSourceEntity> sources, Dimension dimension, List<CostGroupEntity> rows) {
+        int rank = 0;
+        for (var row : rows) {
+            sources.add(new CostAlertSourceEntity(dimension, ++rank, row.key(), row.displayName(),
+                    row.estimated(), row.estimatedCny()));
+        }
     }
 
     // 使用同一只读事务查询区间合计、每日趋势、应用排行和模型占比。

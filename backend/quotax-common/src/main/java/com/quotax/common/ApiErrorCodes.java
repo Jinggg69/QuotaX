@@ -1,6 +1,11 @@
 package com.quotax.common;
 
 public final class ApiErrorCodes {
+    public static final String COST_BUDGET_CONFLICT = "COST_BUDGET_CONFLICT";
+    public static final String COST_ALERT_NOT_FOUND = "COST_ALERT_NOT_FOUND";
+    public static final String COST_ALERT_ALREADY_RESOLVED = "COST_ALERT_ALREADY_RESOLVED";
+    public static final String PROVIDER_BILL_NOT_FOUND = "PROVIDER_BILL_NOT_FOUND";
+    public static final String PROVIDER_BILL_CONFLICT = "PROVIDER_BILL_CONFLICT";
     public static final String MODEL_PRICE_CONFLICT = "MODEL_PRICE_CONFLICT";
     public static final String APP_NOT_FOUND = "APP_NOT_FOUND";
     public static final String KEY_NOT_FOUND = "KEY_NOT_FOUND";
