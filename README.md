@@ -31,7 +31,7 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 | `backend/quotax-pojo/`   | 请求 DTO、数据库实体和响应 VO          |
 | `backend/quotax-server/` | Spring Boot 应用、业务模块和数据库迁移 |
 | `frontend/`              | 运营管理台                             |
-| `scripts/`               | 接口冒烟验证脚本                       |
+| `scripts/`               | 构建检查与接口冒烟验证脚本             |
 
 ## 功能介绍
 
@@ -348,6 +348,17 @@ npm.cmd run dev
 在「日账单」查看今日明细，用请求号和结算流水号核对「用量与流水」。同一上海入账日完成上述操作时，合计扣费 71 点，共四笔结算。
 
 ### 自动化验证
+
+在 Windows 中可以从仓库根目录用 PowerShell 7 检查准备提交的文件或最新提交。需要 Git、`tar.exe`、JDK 和 Node.js。先暂存本次修改和新增文件，再检查暂存区，可提前发现本机有源码但提交中漏掉文件的问题。
+
+```powershell
+.\scripts\check-build.ps1 -Staged
+.\scripts\check-build.ps1
+```
+
+第一条检查 Git 暂存区，第二条检查 `HEAD`。脚本将同一份快照解包到临时目录，执行 Maven 测试与打包、`npm ci`、前端测试、类型检查和生产构建。任何步骤失败或检查期间快照改变都会报错。脚本不会切换分支、暂存文件、提交或推送。
+
+已缓存 Maven Wrapper、Maven 和 npm 依赖时可加 `-Offline`。MySQL 和 Redis 测试沿用下方环境变量，未配置对应服务时会跳过相关集成测试。
 
 在 `backend/` 执行 `.\mvnw.cmd test` 运行计价、网关限流和故障降级测试。Redis 和 MySQL 集成测试默认跳过。使用独立的本机 Redis 时，在测试前设置 `$env:QUOTAX_TEST_REDIS_PORT = '6379'`，可额外验证两个客户端并发争用令牌、应用隔离、补充和过期。
 
