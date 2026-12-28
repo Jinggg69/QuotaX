@@ -52,6 +52,7 @@ import static org.mockito.Mockito.when;
         "spring.datasource.username=quotax_test",
         "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
         "quotax.operator.password=acceptance-test-only",
+        "quotax.cost-budget.scan-enabled=false",
         "quotax.recovery.enabled=false", "quotax.recovery.interval-seconds=30",
         "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false"
 })
