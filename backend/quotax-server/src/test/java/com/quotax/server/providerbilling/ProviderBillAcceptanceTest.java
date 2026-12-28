@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quotax.pojo.dto.ProviderBillBatchDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillLineDTO;
 import com.quotax.pojo.vo.ProviderBillVO;
@@ -40,6 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ProviderBillAcceptanceTest {
     private static final String DATABASE = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
     private static final String BASE = "/admin/v1/provider-bills";
+    private static final String BATCH = BASE + "/batch";
     private static final String DAY = BASE + "/2025-08-01";
     private static final String BODY = """
             {"provider":"deepseek","currency":"CNY","date":"2025-08-01","lines":[
@@ -54,7 +56,7 @@ class ProviderBillAcceptanceTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired ProviderBillService bills;
-    private final MockHttpSession session = new MockHttpSession();
+    private MockHttpSession session;
     private String csrfHeader;
     private String token;
 
@@ -71,6 +73,15 @@ class ProviderBillAcceptanceTest {
     void cleanup() {
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DATABASE);
         jdbc.execute("DROP DATABASE " + DATABASE);
+    }
+
+    // 每次接口验收使用独立运营会话并在登录后刷新令牌。
+    private void login() throws Exception {
+        session = new MockHttpSession();
+        csrf();
+        mvc.perform(post("/admin/v1/session/login").session(session).header(csrfHeader, token)
+                .param("username", "operator").param("password", "test-only")).andExpect(status().isNoContent());
+        csrf();
     }
 
     // 获取当前会话的防伪令牌。
@@ -113,10 +124,7 @@ class ProviderBillAcceptanceTest {
         seed();
         var account = jdbc.queryForMap("SELECT * FROM quota_account");
         mvc.perform(get(DAY)).andExpect(status().isUnauthorized());
-        csrf();
-        mvc.perform(post("/admin/v1/session/login").session(session).header(csrfHeader, token)
-                .param("username", "operator").param("password", "test-only")).andExpect(status().isNoContent());
-        csrf();
+        login();
         mvc.perform(post(BASE).session(session).contentType("application/json").content(BODY))
                 .andExpect(status().isForbidden());
         mvc.perform(get(DAY).session(session)).andExpect(status().isNotFound());
@@ -188,6 +196,77 @@ class ProviderBillAcceptanceTest {
                 List.of(new ProviderBillLineDTO("deepseek-flash", "0.000453", "129", "81"))));
         assertThat(corrected.openCount()).isZero();
         assertThat(corrected.confirmedCny()).isEqualTo("0.000453");
+    }
+
+    // 验证整批回滚、按日期排序、幂等重试以及已有复核依据的保留。
+    @Test
+    void batchImportAndRollback() throws Exception {
+        login();
+        String first = BODY.replace("2025-08-01", "2025-04-01");
+        String last = BODY.replace("2025-08-01", "2025-04-30");
+        String batch = "{\"bills\":[" + last + "," + first + "]}";
+        mvc.perform(post(BATCH).session(session).contentType("application/json").content(batch))
+                .andExpect(status().isForbidden());
+        submit(BASE, last).andExpect(status().isOk());
+        submit(BASE + "/2025-04-30/review", REVIEW).andExpect(status().isOk());
+        submit(BATCH, batch.replace("129", "130")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("2025-04-30")));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_bill_day WHERE bill_day='2025-04-01'",
+                Integer.class)).isZero();
+        submit(BATCH, batch).andExpect(status().isOk())
+                .andExpect(jsonPath("$.importedCount").value(1))
+                .andExpect(jsonPath("$.unchangedCount").value(1))
+                .andExpect(jsonPath("$.bills.length()").value(2))
+                .andExpect(jsonPath("$.bills[0].date").value("2025-04-01"))
+                .andExpect(jsonPath("$.bills[0].billedCny").value("1.000453"))
+                .andExpect(jsonPath("$.bills[0].openCount").value(2))
+                .andExpect(jsonPath("$.bills[1].openCount").value(1));
+        submit(BATCH, batch.replace("0.000453", "0.00045300"))
+                .andExpect(jsonPath("$.importedCount").value(0))
+                .andExpect(jsonPath("$.unchangedCount").value(2));
+        var saved = bills.get(LocalDate.of(2025, 4, 30), null);
+        assertThat(saved.version()).isOne();
+        assertThat(saved.lines().get(1).reviewedBy()).isEqualTo("operator");
+        assertThat(bills.get(LocalDate.of(2025, 4, 1), null).operatorName()).isEqualTo("operator");
+    }
+
+    // 拦截更正、空账单、重复日期或模型、异常计量和跨期文件。
+    @Test
+    void rejectInvalidBatch() throws Exception {
+        login();
+        String day = BODY.replace("2025-08-01", "2025-01-01");
+        var empty = new ProviderBillDTO("deepseek", "CNY", LocalDate.of(2025, 1, 1), null, List.of());
+        for (String invalid : List.of("", "null", day + "," + day, json.writeValueAsString(empty),
+                day.replace("\"lines\"", "\"replacesVersion\":1,\"lines\""),
+                day.replace("deepseek-flash", "deepseek-v4-pro"), day.replace("129", "-1"),
+                day.replace("CNY", "USD"), day.replace("2025-01-01", "2038-12-31"),
+                day + "," + day.replace("2025-01-01", "2025-02-01"))) {
+            submit(BATCH, "{\"bills\":[" + invalid + "]}").andExpect(status().isBadRequest());
+        }
+        assertThat(bills.list(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 2, 1), false)).isEmpty();
+    }
+
+    // 逆序上传相同账期时两批依次取得日锁，仅首次生成版本，且包含首尾两天。
+    @Test
+    void concurrentBatch() throws Exception {
+        var lines = List.of(new ProviderBillLineDTO("deepseek-flash", "0.000000000001", "1", "1"));
+        var first = new ProviderBillDTO("deepseek", "CNY", LocalDate.of(2025, 7, 1), null, lines);
+        var last = new ProviderBillDTO("deepseek", "CNY", LocalDate.of(2025, 7, 31), null, lines);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = pool.submit(() -> {
+                start.await();
+                return bills.uploadBatch("one", new ProviderBillBatchDTO(List.of(last, first)));
+            });
+            var b = pool.submit(() -> {
+                start.await();
+                return bills.uploadBatch("two", new ProviderBillBatchDTO(List.of(first, last)));
+            });
+            start.countDown();
+            assertThat(List.of(a.get().importedCount(), b.get().importedCount())).containsExactlyInAnyOrder(2, 0);
+            assertThat(a.get().bills()).isEqualTo(b.get().bills());
+            assertThat(bills.get(first.date(), null).operatorName()).isEqualTo(bills.get(last.date(), null).operatorName());
+        }
     }
 
     // 两个导入事务争用同一天时只生成一份账单。

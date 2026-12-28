@@ -63,6 +63,12 @@ export interface BillInput {
   lines: ImportLine[]
 }
 
+export interface BatchReceipt {
+  importedCount: number
+  unchangedCount: number
+  bills: BillSummary[]
+}
+
 export interface BillQuery {
   startDate: string
   endDate: string
@@ -76,8 +82,8 @@ export function billRange(days: number, endDate = shanghaiYesterday()): BillQuer
   return { startDate: start.toISOString().slice(0, 10), endDate, openOnly: false }
 }
 
-// 仅汇总有供应商金额的日期，按万亿分之一元累加，缺失金额不补零。
-export function billedTotal(rows: BillSummary[]) {
+// 逐行或逐日按万亿分之一元累加供应商费用，缺失金额不补零。
+export function billedTotal(rows: Pick<BillSummary, 'billedCny'>[]) {
   let total: bigint | undefined
   for (const { billedCny } of rows) {
     if (billedCny === null) continue
@@ -103,8 +109,8 @@ function exactFields(value: unknown, keys: string[]): value is Record<string, un
     && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 }
 
-// 文件和手填表单共用金额、日期、重复模型及 Token 校验，全程保留精确字符串。
-export function validateBill(value: unknown, lastDay = shanghaiYesterday()): BillInput {
+// 文件和手填表单共用精确字符串校验，批量文件按原始行号定位错误。
+export function validateBill(value: unknown, lastDay = shanghaiYesterday(), sourceRows?: number[]): BillInput {
   if (!exactFields(value, ['provider', 'currency', 'date', 'lines'])
     || value.provider !== 'deepseek' || value.currency !== 'CNY' || !Array.isArray(value.lines)) {
     throw new Error('请使用 DeepSeek 人民币账单模板，保留模板中的字段。')
@@ -112,12 +118,12 @@ export function validateBill(value: unknown, lastDay = shanghaiYesterday()): Bil
   const date = value.date
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '1970-01-01'
     || date > lastDay || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
-    throw new Error('请选择已结束的上海自然日。')
+    throw new Error((sourceRows ? '第 ' + sourceRows[0] + ' 行日期无效。' : '') + '请选择已结束的上海自然日。')
   }
   if (value.lines.length > 100) throw new Error('每天最多导入 100 个模型。')
   const models = new Set<string>()
   const lines = value.lines.map((row, index) => {
-    const label = '第 ' + (index + 1) + ' 行'
+    const label = '第 ' + (sourceRows?.[index] ?? index + 1) + ' 行'
     if (!exactFields(row, ['modelName', 'billedCny', 'inputTokens', 'outputTokens'])) {
       throw new Error(label + '的字段与模板不一致。')
     }
@@ -154,6 +160,11 @@ export function fetchBill(date: string, version?: number) {
 // 更正必须使用打开更正表单时的版本，普通导入不能覆盖旧账单。
 export function importBill(input: BillInput, replacesVersion?: number) {
   return change<ProviderBill>(path, 'POST', { ...input, replacesVersion })
+}
+
+// 只提交校验后的每日数据，整批核对不携带原始文件或更正版本。
+export function importBillBatch(bills: BillInput[]) {
+  return change<BatchReceipt>(path + '/batch', 'POST', { bills })
 }
 
 // 用最新本地计量依据重新核对当日账单。

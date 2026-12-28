@@ -9,12 +9,14 @@ import java.util.stream.Collectors;
 
 import com.quotax.common.ApiErrorCodes;
 import com.quotax.common.QuotaConstants;
+import com.quotax.pojo.dto.ProviderBillBatchDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillLineDTO;
 import com.quotax.pojo.dto.ProviderBillReviewDTO;
 import com.quotax.pojo.entity.ProviderBillEntity;
 import com.quotax.pojo.entity.ProviderBillLineEntity;
 import com.quotax.pojo.entity.ProviderUsageEntity;
+import com.quotax.pojo.vo.ProviderBillBatchVO;
 import com.quotax.pojo.vo.ProviderBillSummaryVO;
 import com.quotax.pojo.vo.ProviderBillVO;
 import com.quotax.server.web.ApiException;
@@ -40,26 +42,68 @@ public class ProviderBillService {
     @Transactional
     public ProviderBillVO upload(String operator, ProviderBillDTO bill) {
         LocalDate day = bill.date();
+        var input = normalize(bill);
+        mapper.lockDay(day);
+        return applyLocked(operator, day, bill.replacesVersion(), input, mapper.current(day));
+    }
+
+    // 整批校验后按日期顺序加锁，在首次快照读之前取得所有日锁，避免并发导入读到过期版本。
+    @Transactional
+    public ProviderBillBatchVO uploadBatch(String operator, ProviderBillBatchDTO batch) {
+        var days = new TreeMap<LocalDate, Map<String, ProviderBillLineDTO>>();
+        for (var bill : batch.bills()) {
+            if (bill.replacesVersion() != null || bill.lines().isEmpty()) {
+                throw invalid(bill.date() + " 请通过单日操作更正或确认空账单");
+            }
+            if (days.put(bill.date(), normalize(bill)) != null) {
+                throw invalid(bill.date() + " 重复，请合并为一份日账单");
+            }
+        }
+        if (days.isEmpty() || ChronoUnit.DAYS.between(days.firstKey(), days.lastKey()) >= MAX_BATCH_DAYS) {
+            throw invalid("批量导入日期范围须在 1 至 " + MAX_BATCH_DAYS + " 天内");
+        }
+        days.keySet().forEach(mapper::lockDay);
+        var results = new ArrayList<ProviderBillSummaryVO>();
+        int imported = 0;
+        for (var entry : days.entrySet()) {
+            LocalDate day = entry.getKey();
+            int version = mapper.current(day);
+            var result = applyLocked(operator, day, null, entry.getValue(), version);
+            results.add(summary(result));
+            if (version == 0) {
+                imported++;
+            }
+        }
+        return new ProviderBillBatchVO(imported, days.size() - imported, results);
+    }
+
+    // 只接收完整上海账单日，将同模型的金额转换成可精确比较的格式。
+    private Map<String, ProviderBillLineDTO> normalize(ProviderBillDTO bill) {
+        LocalDate day = bill.date();
         validateRange(day, day);
         if (!day.isBefore(LocalDate.now(clock))) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "仅可导入已结束的上海自然日账单");
+            throw invalid(day + " 仅可导入已结束的上海自然日账单");
         }
         Map<String, ProviderBillLineDTO> input = new TreeMap<>();
         for (var line : bill.lines()) {
             var normalized = new ProviderBillLineDTO(line.modelName(), decimal(new BigDecimal(line.billedCny())),
                     line.inputTokens(), line.outputTokens());
             if (input.put(line.modelName(), normalized) != null) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "同一模型只能提交一条汇总");
+                throw invalid(day + " 同一模型只能提交一条汇总");
             }
         }
-        mapper.lockDay(day);
-        int version = mapper.current(day);
-        var previous = mapper.lines(day, version);
+        return input;
+    }
+
+    // 持有日锁后复用相同账单，仅允许明确指定当前版本的单日更正覆盖旧内容。
+    private ProviderBillVO applyLocked(String operator, LocalDate day, Integer replacesVersion,
+                                       Map<String, ProviderBillLineDTO> input, int version) {
+        List<ProviderBillLineEntity> previous = version == 0 ? List.of() : mapper.lines(day, version);
         if (version > 0 && input.equals(billed(previous))) {
             return report(mapper.find(day, version), previous);
         }
-        if (!Objects.equals(bill.replacesVersion(), version == 0 ? null : Integer.valueOf(version))) {
-            throw conflict("账单已变更，请核对当前版本后再更正");
+        if (!Objects.equals(replacesVersion, version == 0 ? null : Integer.valueOf(version))) {
+            throw conflict(day + " 账单已变更，请核对当前版本后再更正");
         }
         return save(day, version, operator, version == 0 ? IMPORT : CORRECT, snapshot(day, input, previous));
     }
@@ -113,17 +157,26 @@ public class ProviderBillService {
         return mapper.bills(start, end).stream()
                 .map(bill -> report(bill, rows.getOrDefault(bill.billDay(), List.of())))
                 .filter(bill -> !openOnly || bill.openCount() > 0)
-                .map(bill -> new ProviderBillSummaryVO(bill.date(), bill.version(), bill.openCount(),
-                        bill.billedCny(), bill.confirmedCny())).toList();
+                .map(ProviderBillService::summary).toList();
+    }
+
+    // 批量回执与账单列表使用相同的每日报表口径。
+    private static ProviderBillSummaryVO summary(ProviderBillVO bill) {
+        return new ProviderBillSummaryVO(bill.date(), bill.version(), bill.openCount(),
+                bill.billedCny(), bill.confirmedCny());
     }
 
     // 账期与成本报表支持相同的年份范围。
     private static void validateRange(LocalDate start, LocalDate end) {
         if (start.getYear() < 1970 || end.getYear() > 2038 || start.isAfter(end)
                 || ChronoUnit.DAYS.between(start, end) >= MAX_DAYS) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST,
-                    "请在 1970 至 2038 年内选择连续 1 至 " + MAX_DAYS + " 天");
+            throw invalid("请在 1970 至 2038 年内选择连续 1 至 " + MAX_DAYS + " 天");
         }
+    }
+
+    // 返回账期或明细格式错误，交由事务统一回滚。
+    private static ApiException invalid(String message) {
+        return new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, message);
     }
 
     // 从同一事务快照读取账单版本和核对明细。

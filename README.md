@@ -234,11 +234,28 @@ Flyway V8 增加供应商账单、版本和核对明细。后端按**一个 Deep
 3. 若有未结束的调用，先处理调用再点击「重新核对」。其他差异核实后，点击「复核差异」填写依据并确认。
 4. 修正导入数据时从当前版本打开「更正账单」，保留未变动的明细。通过版本下拉框查看以往的核对证据和处理记录。
 
-文件导入支持不超过 1 MB 的标准化 JSON，不直接解析供应商原始 CSV 或 ZIP。不要提交账号、API Key、请求正文或原始回包，也不要使用账户余额变动推算费用。所有接口使用运营会话，POST 请求需要 CSRF 令牌。
+文件导入支持不超过 1 MB 的标准化 JSON 或 UTF-8 CSV。供应商原始文件须先按模板整理，不直接读取 ZIP 或任意原始列。不要提交账号、API Key、请求正文或原始回包，也不要使用账户余额变动推算费用。所有接口使用运营会话，POST 请求需要 CSRF 令牌。
+
+#### 批量导入
+
+点击「批量导入」下载 CSV 表头。按日期和请求模型各填一行，提交前核对每日金额和 Token。为避免电子表格舍入，金额和 Token 列请按文本保存，日期按 `YYYY-MM-DD` 填写。
+
+```csv
+provider,currency,date,modelName,billedCny,inputTokens,outputTokens
+deepseek,CNY,2026-12-21,deepseek-flash,0.000453,129,81
+deepseek,CNY,2026-12-22,deepseek-flash,0.00051,144,91
+```
+
+- 文件在浏览器内校验与预览，确认后只发送整理好的日账单。每批首尾日期合计最多 31 天，每天最多 100 个模型。跳过未提供的日期，同日同模型重复时提示文件行号。
+- 同内容重传保留历史版本与复核记录。任一天与已有账单冲突，整批回滚，返回 HTTP 409 和冲突日期。需要更正或提交空账单时使用单日操作。
+- 接口请求体为 `{"bills":[...]}`，数组元素与下方单日导入格式一致，每天只出现一次，`lines` 非空，不携带 `replacesVersion`。回执包含新增天数 `importedCount`、未变天数 `unchangedCount` 和按日期升序的 `bills` 核对概览。
+
+#### 核对接口
 
 | 接口 | 用途 |
 | --- | --- |
 | `POST /admin/v1/provider-bills` | 导入已结束的上海自然日并立即核对，返回当日完整结果 |
+| `POST /admin/v1/provider-bills/batch` | 在同一个事务内导入和核对多日账单，返回批量回执 |
 | `GET /admin/v1/provider-bills?startDate=2026-12-01&endDate=2026-12-25&openOnly=true` | 按日倒序查询当前版本，最多 90 天，省略 `openOnly` 返回全部已导入日期 |
 | `GET /admin/v1/provider-bills/2026-12-22` | 查看模型明细、差异和复核记录，可加 `?version=1` 查历史版本 |
 | `POST /admin/v1/provider-bills/2026-12-22/recheck` | 无需请求体，按当前供应商账单重新汇总本地证据 |

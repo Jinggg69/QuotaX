@@ -5,8 +5,12 @@ import { runnerImport } from 'vite'
 const { module: { billRange, billedTotal, importedLines, validateBill } } = await runnerImport(
   './src/providerBills.ts', { configFile: false },
 )
+const { module: { billCsvHeader, parseBillCsv, readBillCsv } } = await runnerImport(
+  './src/providerBillCsv.ts', { configFile: false },
+)
 const line = { modelName: 'deepseek-flash', billedCny: '0.000000000001', inputTokens: '9007199254740993', outputTokens: '0' }
 const bill = { provider: 'deepseek', currency: 'CNY', date: '2024-02-29', lines: [line] }
+const row = 'deepseek,CNY,2024-02-29,deepseek-flash,0.000000000001,9007199254740993,0'
 
 // 核算上海日期区间的首尾边界，覆盖闰年。
 test('最近账期包含首尾两天', () => {
@@ -51,4 +55,46 @@ test('更正表单保留零元并排除本地独有行', () => {
     { modelName: 'b', billedCny: '0', billedInput: '13', billedOutput: '8', reviewedBy: 'ops' },
   ] })
   assert.deepEqual(result, [{ modelName: 'b', billedCny: '0', inputTokens: '13', outputTokens: '8' }])
+})
+
+// 跳过空行和缺失日期，无序多日明细按上海日期分组，精度与单日导入一致。
+test('CSV 正确处理 BOM、引号、乱序表头和闰年', () => {
+  const rows = [billCsvHeader, row, '', row.replace('02-29', '01-30'), row.replace('flash', 'pro')]
+  const text = rows.map(record => record ? record.split(',').reverse().map(x => '"' + x + '"').join(',') : '').join('\r\n')
+  const result = parseBillCsv('\uFEFF' + text + '\r\n', bill.date)
+  assert.deepEqual(result.map(b => b.date), ['2024-01-30', '2024-02-29'])
+  assert.deepEqual(result[0].lines, [line])
+  assert.deepEqual(result[1].lines, [line, { ...line, modelName: 'deepseek-pro' }])
+  assert.equal(billedTotal(result.flatMap(b => b.lines)), '0.000000000003')
+})
+
+// 原始行号包含表头和空白行，同日重复明细、计量错误和币种混用均不可提交。
+test('CSV 逐行校验且标出原文件行号', () => {
+  for (const invalid of [row, row.replace('CNY', 'USD'), row.replace('deepseek,', 'mock,'),
+    row.replace('02-29', '02-30'), row.replace('02-29', '03-01'), row + ',extra',
+    row.replace('flash', 'pro').replace('0.000000000001', '9e-4'), row.replace('flash', 'pro') + 'x',
+    row.replace('flash', 'pro"'), row.replace('flash', 'pro').replace('9007199254740993', '-1')]) {
+    assert.throws(() => parseBillCsv([billCsvHeader, row, '', invalid].join('\n'), bill.date), /第 4 行/)
+  }
+})
+
+// 模板不能携带凭据或指定替换版本，拒绝空文件、错列和超过一个月的日期范围。
+test('CSV 拒绝无效表头和超出日期限制的文件', () => {
+  for (const header of ['', billCsvHeader + ',key', billCsvHeader.replace('currency', 'provider'),
+    billCsvHeader.replace('modelName', 'replacesVersion')]) {
+    assert.throws(() => parseBillCsv(header + '\n' + row, bill.date), /第 1 行/)
+  }
+  assert.throws(() => parseBillCsv(billCsvHeader + '\n\n'), /至少一行/)
+  assert.throws(() => parseBillCsv([billCsvHeader, row, row.replace('02-29', '01-29')].join('\n')), /31 天/)
+  const models = Array.from({ length: 101 }, (_, i) => row.replace('flash', 'model-' + i))
+  assert.throws(() => parseBillCsv([billCsvHeader, ...models].join('\n')), /第 102 行/)
+})
+
+// 只接受大小和编码均合法的 CSV，防止浏览器静默替换损坏字节。
+test('本地文件读取拒绝超限或非 UTF-8 内容', async () => {
+  const input = billCsvHeader + '\n' + row
+  assert.deepEqual(await readBillCsv(new File([input], 'BILL.CSV')), [bill])
+  await assert.rejects(readBillCsv(new File([input], 'bill.json')), /1 MB/)
+  await assert.rejects(readBillCsv(new File([new Uint8Array(1024 * 1024 + 1)], 'bill.csv')), /1 MB/)
+  await assert.rejects(readBillCsv(new File([new Uint8Array([255, 254, 0])], 'bill.csv')), /UTF-8/)
 })

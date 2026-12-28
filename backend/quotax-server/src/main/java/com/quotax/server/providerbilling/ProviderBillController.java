@@ -7,8 +7,10 @@ import java.util.List;
 import com.quotax.common.ApiPaths;
 import com.quotax.common.ProviderBillConstants;
 import com.quotax.common.SecurityConstants;
+import com.quotax.pojo.dto.ProviderBillBatchDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillReviewDTO;
+import com.quotax.pojo.vo.ProviderBillBatchVO;
 import com.quotax.pojo.vo.ProviderBillSummaryVO;
 import com.quotax.pojo.vo.ProviderBillVO;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -30,6 +32,12 @@ class ProviderBillController {
     @PostMapping
     ProviderBillVO upload(Principal operator, @Valid @RequestBody ProviderBillDTO bill) {
         return bills.upload(operator.getName(), bill);
+    }
+
+    // 在一次事务中导入多个完整账单日，返回新增、未变更天数和每天的核对结果。
+    @PostMapping(ProviderBillConstants.BATCH)
+    ProviderBillBatchVO uploadBatch(Principal operator, @Valid @RequestBody ProviderBillBatchDTO batch) {
+        return bills.uploadBatch(operator.getName(), batch);
     }
 
     // 按账单日范围查询概览，可仅查看仍有待处理差异的日期。

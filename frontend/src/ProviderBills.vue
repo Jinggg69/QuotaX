@@ -4,10 +4,11 @@ import { useRoute } from 'vue-router'
 import { yuan } from './analysis'
 import { errorMessage } from './api'
 import { shanghaiYesterday } from './billing'
-import { billedTotal, billRange, fetchBills, type BillQuery, type BillSummary, type ProviderBill } from './providerBills'
+import { billedTotal, billRange, fetchBills, type BatchReceipt, type BillQuery, type BillSummary, type ProviderBill } from './providerBills'
 import FilterBar from './FilterBar.vue'
 import Icon from './Icon.vue'
 import ModelName from './ModelName.vue'
+import ProviderBillBatch from './ProviderBillBatch.vue'
 import ProviderBillDetail from './ProviderBillDetail.vue'
 import ProviderBillImport from './ProviderBillImport.vue'
 
@@ -22,6 +23,7 @@ const error = ref('')
 const selected = ref('')
 const imported = ref<ProviderBill>()
 const adding = ref(false)
+const batching = ref(false)
 const pending = computed(() => rows.value.reduce((sum, row) => sum + row.openCount, 0))
 const total = computed(() => billedTotal(rows.value))
 const missing = computed(() => rows.value.filter(row => row.billedCny === null).length)
@@ -60,6 +62,12 @@ function showImport(bill: ProviderBill) {
   void load(filters.value)
 }
 
+// 批量导入成功后按回执中的首尾日期展示所有相关账单。
+function showBatch({ bills }: BatchReceipt) {
+  filters.value = { startDate: bills[0].date, endDate: bills[bills.length - 1].date, openOnly: false }
+  void load(filters.value)
+}
+
 // 清除导入回执，重新打开日期时始终获取最新版本。
 function closeDetail() {
   selected.value = ''
@@ -78,7 +86,10 @@ onBeforeUnmount(() => request?.abort())
       <h1>供应商账单</h1>
       <p class="muted field-hint"><ModelName name="DeepSeek" provider="deepseek" />　人民币结算 · 上海时间</p>
     </div>
-    <button @click="adding = true"><Icon name="upload" :size="17" />导入账单</button>
+    <div class="heading-inline">
+      <button class="secondary" @click="batching = true">批量导入</button>
+      <button @click="adding = true"><Icon name="upload" :size="17" />导入账单</button>
+    </div>
   </header>
   <section class="panel" aria-label="按日核对">
     <FilterBar :summary="applied.startDate + ' 至 ' + applied.endDate + (applied.openOnly ? ' · 待复核' : '')">
@@ -97,7 +108,7 @@ onBeforeUnmount(() => request?.abort())
     <div v-else-if="!rows.length" class="empty">
       <Icon :name="applied.openOnly ? 'check' : 'compare'" :size="32" />
       <h2>{{ applied.openOnly ? '这段时间没有待复核的账单' : '这段时间还没有导入账单' }}</h2>
-      <p v-if="!applied.openOnly">按模型填写每日费用与 Token 用量，也可以从 JSON 文件导入。</p>
+      <p v-if="!applied.openOnly">可手填或导入单日 JSON 账单，也可以用 CSV 批量导入多日账单。</p>
       <button v-if="applied.openOnly" class="secondary" @click="filters = { ...applied, openOnly: false }; load(filters)">查看全部账单</button>
       <button v-else class="secondary" @click="adding = true">导入首份账单</button>
     </div>
@@ -140,6 +151,7 @@ onBeforeUnmount(() => request?.abort())
     </template>
   </section>
   <ProviderBillImport v-if="adding" @close="adding = false" @saved="showImport" @existing="adding = false; selected = $event" />
+  <ProviderBillBatch v-if="batching" @close="batching = false" @saved="showBatch" @view="batching = false; selected = $event" />
   <ProviderBillDetail v-if="selected" :date="selected" :initial="imported" @close="closeDetail" @changed="load(applied)" />
 </template>
 

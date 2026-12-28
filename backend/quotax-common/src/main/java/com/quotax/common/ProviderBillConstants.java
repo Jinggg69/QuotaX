@@ -2,11 +2,13 @@ package com.quotax.common;
 
 public final class ProviderBillConstants {
     public static final String PATH = "/provider-bills";
+    public static final String BATCH = "/batch";
     public static final String DAY = "/{date}";
     public static final String RECHECK = DAY + "/recheck";
     public static final String REVIEW = DAY + "/review";
     public static final String CURRENCY = "CNY";
     public static final int MAX_MODELS = 100;
+    public static final int MAX_BATCH_DAYS = 31;
     public static final int MAX_DAYS = 90;
     public static final int AMOUNT_SCALE = 12;
     public static final String IMPORT = "IMPORT";
