@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { percent, yuan } from './analysis'
 import { errorMessage } from './api'
+import { downloadCsv } from './csv'
 import {
   executionCsv, executionDates, executionState, fetchExecution, overBudget, rangeError,
   type Basis, type ExecutionReport, type Period,
@@ -60,12 +61,8 @@ function download() {
   const current = report.value
   if (!current || dirty.value || !rows.value.length || loading.value || error.value) return
   const data = executionCsv(rows.value, basis.value, props.appId, props.appName)
-  const url = URL.createObjectURL(new Blob([data], { type: 'text/csv;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `budget-${props.appId || 'shared'}-${basis.value}-${current.startDate}-${current.endDate}${onlyOver.value ? '-over' : ''}.csv`
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  const filename = `budget-${props.appId || 'shared'}-${basis.value}-${current.startDate}-${current.endDate}${onlyOver.value ? '-over' : ''}.csv`
+  downloadCsv(filename, data)
 }
 
 // 默认查看截止所选日期的七天。

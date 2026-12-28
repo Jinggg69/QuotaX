@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import { yuan } from './analysis'
 import { errorMessage } from './api'
 import { shanghaiYesterday } from './billing'
+import { downloadCsv } from './csv'
+import { billSummaryCsv } from './providerBillReports'
 import { auditBills, billedTotal, billRange, fetchBills, type BatchReceipt, type BillAudit, type BillIssue,
   type BillQuery, type BillSummary, type ProviderBill } from './providerBills'
 import FilterBar from './FilterBar.vue'
@@ -64,6 +66,13 @@ async function load(query: BillQuery, check = false) {
   } finally {
     if (!signal.aborted) loading.value = false
   }
+}
+
+// 仅导出表格当前显示的查询结果，文件名沿用已提交的日期与状态条件。
+function exportSummary() {
+  if (loading.value || error.value || auditing.value || !rows.value.length) return
+  const { startDate, endDate, openOnly } = applied.value
+  downloadCsv(`provider-bills-${startDate}-${endDate}${openOnly ? '-open' : ''}.csv`, billSummaryCsv(rows.value))
 }
 
 // 漏账补录固定目标日期，其他问题打开当前版本，数据变化时提醒先重核。
@@ -160,6 +169,10 @@ onBeforeUnmount(() => request?.abort())
         <div><dt>账单天数</dt><dd>{{ rows.length }}</dd></div>
         <div><dt>待复核项</dt><dd :class="{ attention: pending }">{{ pending }}</dd></div>
       </dl>
+      <div class="panel-heading summary-export">
+        <span class="muted">{{ applied.startDate }} 至 {{ applied.endDate }} · {{ applied.openOnly ? '仅待复核' : '全部账单' }}</span>
+        <button class="link-button" @click="exportSummary">导出汇总 CSV</button>
+      </div>
       <div class="table-wrap" role="region" aria-label="每日供应商账单" tabindex="0">
         <table class="records">
           <thead><tr>
@@ -200,6 +213,7 @@ onBeforeUnmount(() => request?.abort())
 <style scoped>
 .page-title .field-hint { margin-top: .35rem; }
 .metric-strip { margin-bottom: var(--gap); }
+.summary-export { font-size: .82rem; margin-bottom: .65rem; }
 .metric-strip dd { font-weight: 600; overflow-wrap: anywhere; }
 .balance-available dd { color: var(--selection-text); }
 .attention { color: var(--danger); }

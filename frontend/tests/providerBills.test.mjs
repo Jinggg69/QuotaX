@@ -8,6 +8,9 @@ const { module: { auditBills, billRange, billedTotal, importedLines, recheckBill
 const { module: { billCsvHeader, parseBillCsv, readBillCsv } } = await runnerImport(
   './src/providerBillCsv.ts', { configFile: false },
 )
+const { module: { billDetailCsv, billIssuesCsv, billSummaryCsv } } = await runnerImport(
+  './src/providerBillReports.ts', { configFile: false },
+)
 const line = { modelName: 'deepseek-flash', billedCny: '0.000000000001', inputTokens: '9007199254740993', outputTokens: '0' }
 const bill = { provider: 'deepseek', currency: 'CNY', date: '2024-02-29', lines: [line] }
 const row = 'deepseek,CNY,2024-02-29,deepseek-flash,0.000000000001,9007199254740993,0'
@@ -133,4 +136,44 @@ test('批量重核仅上送勾选的日期和版本', async t => {
   assert.deepEqual(JSON.parse(options.body), { bills: [
     { date: first.date, version: 3 }, { date: next.date, version: 4 },
   ] })
+})
+
+// 汇总导出按可见日期逐行保留未知费用、真实零值和微小金额。
+test('账单汇总 CSV 明确区分缺失、待复核和已确认', () => {
+  const data = billSummaryCsv([
+    { date: '2025-01-03', version: 3, openCount: 2, billedCny: '0.000000000001', confirmedCny: null },
+    { date: '2025-01-02', version: 2, openCount: 0, billedCny: '0', confirmedCny: '0' },
+    { date: '2025-01-01', version: 1, openCount: 0, billedCny: null, confirmedCny: null },
+  ])
+  assert.ok(data.startsWith('\uFEFF'))
+  assert.ok(data.includes('"2025-01-03","3","0.000000000001","","2","待复核"\r\n'))
+  assert.ok(data.includes('"2025-01-02","2","0","0","0","已确认"\r\n'))
+  assert.ok(data.endsWith('"2025-01-01","1","","","0","无确认金额"\r\n'))
+})
+
+// 缺少账单的版本保持空白，一天涉及多个模型时不重复累计本地调用。
+test('问题 CSV 每天只有一条记录', () => {
+  const data = billIssuesCsv([{
+    date: '2025-01-01', version: null, issue: 'MISSING', settled: 3, pending: 2, models: ['a', 'b'],
+  }])
+  assert.ok(data.endsWith('"2025-01-01","","未导入账单","a、b","3","2"\r\n'))
+  assert.equal(data.split('\r\n').length, 3)
+})
+
+// 明细导出保留负数、原始 Token 和复核证据，文本中的引号、换行与公式前缀不可破坏表格。
+test('指定版本明细 CSV 保留精度并转义外部文本', () => {
+  const sample = { ...bill, version: 7, lines: [{
+    ...line, status: 'REVIEWED', differences: ['AMOUNT_MISMATCH'], billedInput: line.inputTokens,
+    estimatedCny: '0.000000000002', deltaCny: '-0.000000000001', confirmedCny: '0.000000000001',
+    reviewedBy: '@ops', reviewedAt: '2025-01-01T16:01:02Z', reason: '  =SUM("a,b")\n核实',
+  }] }
+  const data = billDetailCsv(sample)
+  assert.ok(data.includes('"2024-02-29","7","deepseek","CNY","deepseek-flash","已复核","费用不符"'))
+  assert.ok(data.includes('"-0.000000000001","0.000000000001","9007199254740993"'))
+  assert.ok(data.includes('"\u0027@ops"'))
+  assert.ok(data.includes('00:01:02'))
+  assert.ok(data.endsWith('"\u0027  =SUM(""a,b"")\n核实"\r\n'))
+  const [fields, empty] = billDetailCsv({ ...sample, lines: [] }).split('\r\n')
+  assert.ok(empty.includes('"2024-02-29","7","deepseek","CNY","","无模型明细"'))
+  assert.equal(fields.split(',').length, empty.split(',').length)
 })

@@ -1,6 +1,7 @@
 import { api } from './api'
 import { recentDates } from './analysis'
 import type { BudgetReport } from './costBudget'
+import { csvDocument, type CsvValue } from './csv'
 
 export type Basis = 'estimated' | 'confirmed'
 export type Period = 'week' | 'month' | 'current' | 'previous'
@@ -73,27 +74,19 @@ export function executionState(day: ExecutionDay, basis: Basis) {
   return day[basis].level === 'WARNING' ? '达到提醒线' : '正常'
 }
 
-// 包裹引号并转义应用名称中的公式前缀，金额直接使用未舍入字符串。
-function csvField(value: string | number | null | undefined) {
-  const raw = String(value ?? '')
-  const safe = /^\s*[=+\-@＝＋－＠]/.test(raw) || /^[\r\n\t]/.test(raw) ? "'" + raw : raw
-  return '"' + safe.replaceAll('"', '""') + '"'
-}
-
 // 按所选费用依据和当前可见行生成带 UTF-8 标记的 CSV，未知金额留空。
 export function executionCsv(days: ExecutionDay[], basis: Basis, appId: string, appName: string) {
   const estimated = basis === 'estimated'
   const fields = ['费用日期（上海）', '预算范围', '应用编号', '预算版本', '日预算（元）', '提醒比例（%）',
     estimated ? '估算费用（元）' : '供应商确认费用（元）', '使用率（%）', '超支金额（元）', '状态',
     ...(estimated ? ['已估算笔数', '依据不足笔数', '待核验笔数'] : ['供应商账单版本'])]
-  const lines = [fields.map(csvField).join(',')]
+  const lines: CsvValue[][] = [fields]
   for (const day of days) {
     const usage = day[basis]
     const extra = estimated ? [day.estimatedCount, day.missingCount, day.pendingCount] : [day.billVersion]
     lines.push([day.date, appId ? appName : '共享预算', appId, day.budget?.version, day.budget?.dailyCny,
       day.budget?.warningPercent, usage.amountCny, usage.usedPercent,
-      usage.remainingCny === null ? null : overBudget(day, basis) ?? '0', executionState(day, basis), ...extra]
-      .map(csvField).join(','))
+      usage.remainingCny === null ? null : overBudget(day, basis) ?? '0', executionState(day, basis), ...extra])
   }
-  return '\uFEFF' + lines.join('\r\n') + '\r\n'
+  return csvDocument(lines)
 }

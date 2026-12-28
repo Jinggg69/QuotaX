@@ -4,6 +4,8 @@ import { yuan } from './analysis'
 import { ApiError, errorMessage } from './api'
 import { formatShanghaiTime } from './billing'
 import { decimal } from './cost'
+import { downloadCsv } from './csv'
+import { billDetailCsv } from './providerBillReports'
 import { differences, fetchBill, recheckBill, reviewBill, type BillLine, type ProviderBill } from './providerBills'
 import { formatPoints } from './quota'
 import Icon from './Icon.vue'
@@ -46,6 +48,13 @@ async function load(version?: number) {
     bill.value = result
   } catch (failure) { error.value = errorMessage(failure) }
   finally { loading.value = false }
+}
+
+// 直接导出正在查阅的账单，包含历史回看或预警关联的固定版本。
+function exportDetail() {
+  const current = bill.value
+  if (!current || busy.value || loading.value) return
+  downloadCsv(`provider-bill-${current.date}-v${current.version}.csv`, billDetailCsv(current))
 }
 
 // 选择当前版本时重新请求最新版本，兼容其他运营人员的并发更正。
@@ -138,6 +147,10 @@ onMounted(() => { if (!props.initial) void load() })
         <div><dt>整日确认费用</dt><dd>{{ yuan(bill.confirmedCny) }}</dd></div>
         <div><dt>待复核项</dt><dd :class="{ attention: bill.openCount }">{{ bill.openCount }}</dd></div>
       </dl>
+      <div class="panel-heading detail-export">
+        <span class="muted">V{{ bill.version }} · {{ bill.lines.length }} 个模型{{ bill.lines.some(line => line.reviewedBy) ? ' · 含复核人和依据' : '' }}</span>
+        <button class="link-button" :disabled="busy" @click="exportDetail">导出明细 CSV</button>
+      </div>
       <p v-if="!bill.lines.length" class="empty">当天供应商与本地均无明细。</p>
       <article v-for="line in bill.lines" :key="line.modelName">
         <header class="panel-heading">
@@ -206,6 +219,7 @@ dt, .result { color: var(--muted); font-size: .82rem; }
 dd { font-size: 1.35rem; font-weight: 600; }
 .attention, strong.attention { color: var(--danger); }
 article { padding-block: 1.35rem; border-bottom: 1px solid var(--line-strong); }
+.detail-export { font-size: .82rem; margin: .8rem 0 0; }
 article .panel-heading { margin-bottom: .7rem; }
 .difference { margin: .4rem 0 .75rem; }
 table { table-layout: fixed; }

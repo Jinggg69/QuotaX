@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { downloadCsv } from './csv'
+import { billIssuesCsv } from './providerBillReports'
 import { auditLabels, type BillAudit, type BillIssue } from './providerBills'
 import Icon from './Icon.vue'
 
@@ -9,6 +11,14 @@ const selected = ref<BillIssue['issue'] | ''>('')
 const rows = computed(() => props.report.issues.filter(row => !selected.value || row.issue === selected.value))
 const changed = computed(() => rows.value.filter(row => row.issue === 'CHANGED'))
 const actions = { MISSING: '补录账单', CHANGED: '查看并重核', OPEN: '查看差异' }
+
+// 以当前筛选的问题日生成清单，未导入日期不补版本号。
+function exportIssues() {
+  if (!rows.value.length) return
+  const { startDate, endDate } = props.report
+  const kind = selected.value ? '-' + selected.value.toLowerCase() : ''
+  downloadCsv(`provider-issues-${startDate}-${endDate}${kind}.csv`, billIssuesCsv(rows.value))
+}
 </script>
 
 <template>
@@ -29,6 +39,7 @@ const actions = { MISSING: '补录账单', CHANGED: '查看并重核', OPEN: '�
           </option>
         </select>
         <button v-if="changed.length > 1" class="secondary" @click="emit('batch', changed)">批量重核</button>
+        <button v-if="rows.length" class="link-button" @click="exportIssues">导出问题 CSV</button>
         <button class="link-button" @click="emit('list')">返回账单列表</button>
       </div>
     </div>
