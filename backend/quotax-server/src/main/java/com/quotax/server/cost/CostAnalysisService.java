@@ -31,11 +31,11 @@ public class CostAnalysisService {
         this.mapper = mapper;
     }
 
-    // 预算报表沿用指定范围的日统计，不额外查询排行和模型占比。
+    // 单日及区间预算报表共用范围内的日统计，排除跨日合计行。
     @Transactional(readOnly = true)
-    public CostMetricsEntity budgetMetrics(LocalDate day, String appId) {
-        return mapper.daily(ModelCostService.costQuery(day, day, appId, null, 0)).stream()
-                .filter(row -> row.day() != null).findFirst().orElse(null);
+    public List<CostMetricsEntity> budgetMetrics(LocalDate start, LocalDate end, String appId) {
+        return mapper.daily(ModelCostService.costQuery(start, end, appId, null, 0)).stream()
+                .filter(row -> row.day() != null).toList();
     }
 
     // 一次获取所有日估算，排除跨天总计，避免按应用重复扫描调用记录。

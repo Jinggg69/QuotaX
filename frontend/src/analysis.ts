@@ -42,9 +42,8 @@ export interface CostAnalysis {
   models: CostShare[]
 }
 
-// 按上海今天推算包含首尾两日的快捷区间，避免浏览器本地时区影响日期。
-export function recentDates(days: number) {
-  const endDate = shanghaiToday()
+// 按指定上海日期推算含首尾的快捷区间，默认截止今天。
+export function recentDates(days: number, endDate = shanghaiToday()) {
   const start = new Date(endDate + 'T00:00:00Z')
   start.setUTCDate(start.getUTCDate() - days + 1)
   return { startDate: start.toISOString().slice(0, 10), endDate }

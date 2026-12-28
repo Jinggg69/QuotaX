@@ -277,7 +277,28 @@ class CostBudgetAcceptanceTest {
         assertThat(budgets.history(null, null).records().getFirst().budget().version()).isEqualTo(22);
     }
 
-    // 核对鉴权、版本冲突、阈值升级、来源留存、并发处置和应用隔离。
+    // 报表限运营查看，支持连续九十天并独立展示已确认账单。
+    private void verifyExecution(LocalDate day) throws Exception {
+        String path = BASE + "/execution?startDate=";
+        String range = path + day.minusDays(88) + "&endDate=" + day.plusDays(1);
+        mvc.perform(get(range)).andExpect(status().isUnauthorized());
+        mvc.perform(get(range).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.days.length()").value(90))
+                .andExpect(jsonPath("$.confirmed.comparedDays").value(1))
+                .andExpect(jsonPath("$.confirmed.amountCny").value("1.6"))
+                .andExpect(jsonPath("$.confirmed.budgetCny").value("2"))
+                .andExpect(jsonPath("$.estimated.overBudgetDays").value(0))
+                .andExpect(jsonPath("$.days[0].missingCount").value(1));
+        mvc.perform(get(range + "&appId=missing").session(session)).andExpect(status().isNotFound());
+        for (LocalDate start : List.of(day.minusDays(89), day.plusDays(2))) {
+            mvc.perform(get(path + start + "&endDate=" + day.plusDays(1)).session(session))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(get(path + day + "&endDate=" + day.plusDays(2)).session(session))
+                .andExpect(status().isBadRequest());
+    }
+
+    // 核对鉴权、版本冲突、阈值升级、区间报表、并发处置和应用隔离。
     @Test
     void budgetLifecycle() throws Exception {
         try {
@@ -318,6 +339,7 @@ class CostBudgetAcceptanceTest {
             assertThat(alerts.unread()).isOne();
             bills.review("operator", day, new ProviderBillReviewDTO(1, "deepseek-flash", "已核实"));
             budgets.scan();
+            verifyExecution(day);
             submit(BASE + "/check?date=2026-12-25", "").andExpect(status().isOk())
                     .andExpect(jsonPath("$.confirmed.usedPercent").value("80.00"))
                     .andExpect(jsonPath("$.estimated.usedPercent").value("40.00"));

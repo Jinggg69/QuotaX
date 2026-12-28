@@ -6,6 +6,7 @@ import { api, errorMessage } from './api'
 import { formatShanghaiTime, shanghaiToday } from './billing'
 import { fetchBudget, progressWidth, warningAmount, type BudgetReport } from './costBudget'
 import BudgetAlerts from './BudgetAlerts.vue'
+import BudgetExecution from './BudgetExecution.vue'
 import BudgetHistory from './BudgetHistory.vue'
 import BudgetSettings from './BudgetSettings.vue'
 import Icon from './Icon.vue'
@@ -24,6 +25,7 @@ const report = ref<BudgetReport>()
 const policy = computed(() => report.value?.budget)
 const editing = ref(false)
 const historyOpen = ref(false)
+const executionOpen = ref(false)
 const loading = ref(false)
 const checking = ref(false)
 const error = ref('')
@@ -108,9 +110,9 @@ function poll() {
   refresh.value++
 }
 
-// 切换应用时关闭旧范围的设置与历史，放弃未完成的查询。
+// 切换应用时关闭旧范围的设置、执行报表和历史，放弃未完成的查询。
 watch(appId, () => {
-  editing.value = historyOpen.value = false
+  editing.value = historyOpen.value = executionOpen.value = false
   checking.value = false
   void load(date.value)
 })
@@ -138,6 +140,7 @@ onBeforeUnmount(() => {
       <p class="muted field-hint"><ModelName name="DeepSeek" provider="deepseek" />　{{ appId ? appName + ' · 应用日预算' : '全部应用共享日预算' }}</p>
     </div>
     <div class="ledger-actions">
+      <button class="secondary" :disabled="checking || !report" @click="executionOpen = true">执行报表</button>
       <button v-if="policy?.enabled && report?.monitoringEnabled" class="secondary" :disabled="loading" @click="load(date, true)">
         <Icon name="refresh" :size="16" />{{ checking ? '检查中…' : '立即检查' }}
       </button>
@@ -230,6 +233,8 @@ onBeforeUnmount(() => {
   </section>
 
   <BudgetAlerts :key="appId" :app-id="appId" :refresh="refresh" @day="showDay" />
+  <BudgetExecution v-if="executionOpen" :app-id="appId" :app-name="appName" :date="date" :today="today"
+    @day="executionOpen = false; showDay($event)" @close="executionOpen = false" />
   <BudgetHistory v-if="historyOpen && report" :app-id="report.appId" :app-name="appName" @close="historyOpen = false" />
   <BudgetSettings v-if="editing && report" :current="report.budget" :app-id="report.appId" :app-name="appName" @close="editing = false"
     @saved="saved" @reload="editing = false; load(today)" />

@@ -9,6 +9,7 @@ import com.quotax.common.CostBudgetConstants;
 import com.quotax.common.SecurityConstants;
 import com.quotax.pojo.dto.CostBudgetDTO;
 import com.quotax.pojo.dto.ResolveCostAlertDTO;
+import com.quotax.pojo.vo.BudgetExecutionVO;
 import com.quotax.pojo.vo.BudgetReportVO;
 import com.quotax.pojo.vo.CostAlertDetailVO;
 import com.quotax.pojo.vo.CostAlertPageVO;
@@ -24,11 +25,20 @@ import org.springframework.web.bind.annotation.*;
 class CostBudgetController {
     private final CostBudgetService budgets;
     private final CostAlertService alerts;
+    private final BudgetExecutionService execution;
 
-    // 注入运营成本预算和预警处置服务。
-    CostBudgetController(CostBudgetService budgets, CostAlertService alerts) {
+    // 注入日预算、预警处置和区间报表服务。
+    CostBudgetController(CostBudgetService budgets, CostAlertService alerts, BudgetExecutionService execution) {
         this.budgets = budgets;
         this.alerts = alerts;
+        this.execution = execution;
+    }
+
+    // 查询指定范围内的预算执行情况，不触发检查或写入。
+    @GetMapping(CostBudgetConstants.EXECUTION)
+    BudgetExecutionVO execution(@RequestParam LocalDate startDate, @RequestParam LocalDate endDate,
+                                @RequestParam(required = false) String appId) {
+        return execution.report(startDate, endDate, appId);
     }
 
     // 只读查看指定日期的预算使用情况，省略应用时查看共享预算。

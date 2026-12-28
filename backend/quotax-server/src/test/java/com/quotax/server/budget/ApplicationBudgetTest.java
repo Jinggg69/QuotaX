@@ -38,6 +38,7 @@ class ApplicationBudgetTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CostBudgetService budgets;
     @Autowired CostAlertService alerts;
+    @Autowired BudgetExecutionService execution;
     @TestBean(enforceOverride = true) Clock billingClock;
 
     // 固定上海当前日期，避免跨午夜导致测试漂移。
@@ -151,5 +152,43 @@ class ApplicationBudgetTest {
         assertThat(budgets.report(null, "b").budget()).isNull();
         assertThat(budgets.check(DAY.minusDays(1), "a").budget()).isNull();
         assertThat(alerts.unread()).isOne();
+    }
+
+    // 区间报表采用当天最终版本，费用缺失及暂停不参与对比，其他日的节余不能抵消超支。
+    @Test
+    void executionUsesDailyBudgets() {
+        jdbc.update("""
+                INSERT INTO cost_budget VALUES
+                (1,'2026-12-22', 12,80,true,'ops',NOW(),NULL),
+                (2,'2026-12-24', 12,80,false,'ops',NOW(),NULL),
+                (3,'2026-12-25', 5,80,true,'ops',NOW(),NULL),
+                (4,'2026-12-25', 8,80,true,'ops',NOW(),NULL),
+                (5,'2026-12-26', 40,80,true,'ops',NOW(),NULL),
+                (6,'2026-12-20', 10,80,true,'ops',NOW(),'a')
+                """);
+        var report = execution.report(DAY.minusDays(3), DAY, null);
+        assertThat(report.days()).hasSize(4);
+        assertThat(report.enabledDays()).isEqualTo(3);
+        assertThat(report.plannedCny()).isEqualTo("60");
+        assertThat(report.days().get(1).budget().version()).isEqualTo(4);
+        assertThat(report.days().get(2).budget().enabled()).isFalse();
+        assertThat(report.days().getLast().budget().version()).isOne();
+        assertThat(report.estimated().comparedDays()).isEqualTo(2);
+        assertThat(report.estimated().amountCny()).isEqualTo("33");
+        assertThat(report.estimated().budgetCny()).isEqualTo("48");
+        assertThat(report.estimated().usedPercent()).isEqualTo("68.75");
+        assertThat(report.estimated().overBudgetDays()).isOne();
+        assertThat(report.estimated().overBudgetCny()).isEqualTo("1");
+        assertThat(report.confirmed().comparedDays()).isZero();
+        assertThat(report.confirmed().amountCny()).isNull();
+        var app = execution.report(DAY.minusDays(1), DAY, "a");
+        assertThat(app.estimated().usedPercent()).isEqualTo("85.00");
+        assertThat(app.estimated().overBudgetCny()).isEqualTo("0");
+        assertThat(app.confirmed()).isNull();
+        var unconfigured = execution.report(DAY, DAY, "b");
+        assertThat(unconfigured.days().getFirst().estimated().amountCny()).isEqualTo("16");
+        assertThat(unconfigured.plannedCny()).isNull();
+        assertThat(unconfigured.estimated().usedPercent()).isNull();
+        assertThat(alerts.unread()).isZero();
     }
 }

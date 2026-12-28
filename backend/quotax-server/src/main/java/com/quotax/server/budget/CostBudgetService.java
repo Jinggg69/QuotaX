@@ -142,7 +142,7 @@ public class CostBudgetService {
     }
 
     // 版本按生效日倒序排列，早于首次设置的费用不追溯触发。
-    private static CostBudgetEntity effective(List<CostBudgetEntity> versions, LocalDate day) {
+    static CostBudgetEntity effective(List<CostBudgetEntity> versions, LocalDate day) {
         if (versions == null) return null;
         return versions.stream().filter(p -> !p.effectiveDay().isAfter(day)).findFirst().orElse(null);
     }
@@ -150,7 +150,7 @@ public class CostBudgetService {
     // 单应用仅计入自身估算，整日确认费用只用于共享预算，不按比例分摊。
     private BudgetReportVO daily(LocalDate day, String appId, CostBudgetEntity policy,
                                  boolean notify, boolean monitoringEnabled) {
-        var metrics = costs.budgetMetrics(day, appId);
+        var metrics = costs.budgetMetrics(day, day, appId).stream().findFirst().orElse(null);
         var bill = appId == null ? bills.list(day, day, false).stream().findFirst().orElse(null) : null;
         var estimate = metrics == null ? null : metrics.estimatedCny();
         var confirmed = bill == null || bill.confirmedCny() == null ? null : new BigDecimal(bill.confirmedCny());
@@ -166,14 +166,14 @@ public class CostBudgetService {
     }
 
     // 预算报表和变更记录统一输出真实版本及金额，不向运营展示内部锁行。
-    private static CostBudgetVO settings(CostBudgetEntity policy) {
-        return policy.version() == 0 ? null : new CostBudgetVO(policy.version(), policy.effectiveDay(),
+    static CostBudgetVO settings(CostBudgetEntity policy) {
+        return policy == null || policy.version() == 0 ? null : new CostBudgetVO(policy.version(), policy.effectiveDay(),
                 decimal(policy.dailyCny()), policy.warningPercent(), policy.enabled(), policy.operatorName(), policy.updatedAt());
     }
 
     // 金额直接与精确阈值比较，使用率仅作展示，向下截断避免提前显示为达标。
     static BudgetUsageVO usage(BigDecimal amount, CostBudgetEntity policy) {
-        if (amount == null || !policy.enabled()) {
+        if (amount == null || policy == null || !policy.enabled()) {
             return new BudgetUsageVO(decimal(amount), null, null, null);
         }
         var percent = amount.movePointRight(2).divide(policy.dailyCny(), 2, RoundingMode.DOWN);
@@ -217,7 +217,7 @@ public class CostBudgetService {
     }
 
     // 保留小额费用精度并避免科学计数法。
-    private static String decimal(BigDecimal amount) {
+    static String decimal(BigDecimal amount) {
         return amount == null ? null : amount.stripTrailingZeros().toPlainString();
     }
 

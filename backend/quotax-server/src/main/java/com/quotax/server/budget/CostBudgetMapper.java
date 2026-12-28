@@ -49,6 +49,19 @@ interface CostBudgetMapper {
             """)
     List<CostBudgetEntity> policies(@Param("start") LocalDate start, @Param("end") LocalDate end);
 
+    // 区间报表只读所选范围每天的最终版本，包含区间开始前仍然生效的设置。
+    @Select(POLICIES + """
+            WHERE version IN (
+                SELECT MAX(version) FROM cost_budget
+                WHERE app_id <=> #{appId} AND effective_day BETWEEN #{start} AND #{end}
+                GROUP BY effective_day
+                UNION ALL
+                SELECT MAX(version) FROM cost_budget WHERE app_id <=> #{appId} AND effective_day < #{start}
+            ) ORDER BY effective_day DESC, version DESC
+            """)
+    List<CostBudgetEntity> period(@Param("start") LocalDate start, @Param("end") LocalDate end,
+                                  @Param("appId") String appId);
+
     // 追加不可变的配置版本，历史预警继续引用原上限。
     @Insert("""
             INSERT INTO cost_budget (version, effective_day, daily_cny, warning_percent, enabled, operator_name, updated_at, app_id)
