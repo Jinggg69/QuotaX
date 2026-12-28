@@ -20,6 +20,29 @@ export interface BillSummary {
   confirmedCny: string | null
 }
 
+export const auditLabels = {
+  MISSING: '未导入账单',
+  CHANGED: '本地用量变化',
+  OPEN: '差异待复核',
+}
+
+export interface BillIssue {
+  date: string
+  issue: keyof typeof auditLabels
+  version: number | null
+  settled: number
+  pending: number
+  models: string[]
+}
+
+export interface BillAudit {
+  startDate: string
+  endDate: string
+  usageDays: number
+  importedDays: number
+  issues: BillIssue[]
+}
+
 export interface BillLine {
   modelName: string
   status: 'MATCHED' | 'OPEN' | 'REVIEWED'
@@ -150,6 +173,12 @@ export function validateBill(value: unknown, lastDay = shanghaiYesterday(), sour
 export function fetchBills(query: BillQuery, signal: AbortSignal) {
   const params = new URLSearchParams({ ...query, openOnly: String(query.openOnly) })
   return api<BillSummary[]>(path + '?' + params, { signal })
+}
+
+// 检查整个日期范围，不沿用账单列表的待复核过滤条件。
+export function auditBills({ startDate, endDate }: BillQuery, signal: AbortSignal) {
+  const params = new URLSearchParams({ startDate, endDate })
+  return api<BillAudit>(path + '/audit?' + params, { signal })
 }
 
 // 省略版本时获取当前账单，显式版本只用于历史回看。

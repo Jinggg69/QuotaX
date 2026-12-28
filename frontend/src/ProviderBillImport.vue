@@ -8,10 +8,11 @@ import Overlay from './Overlay.vue'
 import SubmitButton from './SubmitButton.vue'
 import { useSuccessFeedback } from './useSuccessFeedback'
 
-const props = defineProps<{ current?: ProviderBill }>()
+const props = defineProps<{ current?: ProviderBill; requestedDate?: string }>()
 const emit = defineEmits<{ close: []; saved: [bill: ProviderBill]; existing: [date: string] }>()
 const filePicker = ref<HTMLInputElement>()
-const date = ref(props.current?.date ?? shanghaiYesterday())
+const fixedDate = props.current?.date ?? props.requestedDate
+const date = ref(fixedDate ?? shanghaiYesterday())
 const lines = ref<ImportLine[]>(props.current ? importedLines(props.current) : [blankLine()])
 const empty = ref(false)
 const error = ref('')
@@ -30,7 +31,7 @@ function blankLine(): ImportLine {
   return { modelName: '', billedCny: '', inputTokens: '', outputTokens: '' }
 }
 
-// 只在文件完整通过校验后更新可编辑预览，读取文件不会提交账单。
+// 更正和补录都核对指定日期，只在文件完整通过校验后更新预览。
 async function readFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -41,7 +42,7 @@ async function readFile(event: Event) {
   try {
     if (file.size > 1024 * 1024) throw new Error('请上传不超过 1 MB 的单日 JSON 文件。')
     const bill = validateBill(JSON.parse(await file.text()))
-    if (props.current && props.current.date !== bill.date) throw new Error('文件日期与要更正的账单日期不同。')
+    if (fixedDate && fixedDate !== bill.date) throw new Error('文件日期与当前账单日期 ' + fixedDate + ' 不同。')
     date.value = bill.date
     lines.value = bill.lines
     empty.value = false
@@ -72,7 +73,7 @@ async function save() {
     <form @submit.prevent="save">
       <fieldset :disabled="busy" @input="error = conflict = ''">
         <div class="panel-heading">
-          <label>账单日期（上海）<input v-model="date" type="date" required min="1970-01-01" :max="shanghaiYesterday()" :disabled="!!current"></label>
+          <label>账单日期（上海）<input v-model="date" type="date" required min="1970-01-01" :max="shanghaiYesterday()" :disabled="!!fixedDate"></label>
           <div class="heading-inline">
             <a class="quota-link" :href="template" download="deepseek-bill.json">下载 JSON 模板</a>
             <button type="button" class="secondary" @click="filePicker?.click()"><Icon name="upload" :size="16" />读取 JSON 文件</button>

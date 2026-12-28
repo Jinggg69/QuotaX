@@ -7,9 +7,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quotax.common.ProviderBillConstants.AuditIssue;
 import com.quotax.pojo.dto.ProviderBillBatchDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillLineDTO;
+import com.quotax.pojo.dto.ProviderBillReviewDTO;
+import com.quotax.pojo.vo.ProviderBillIssueVO;
 import com.quotax.pojo.vo.ProviderBillVO;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -267,6 +270,94 @@ class ProviderBillAcceptanceTest {
             assertThat(a.get().bills()).isEqualTo(b.get().bills());
             assertThat(bills.get(first.date(), null).operatorName()).isEqualTo(bills.get(last.date(), null).operatorName());
         }
+    }
+
+    // 构造按 UTC 落库的调用，覆盖本地无供应商记录、待结算以及不计费的调用。
+    private void auditCall(String id, String createdAt, String status, String provider, String model) {
+        jdbc.update("INSERT INTO application (id, name) VALUES ('audit-app', '账期检查') ON DUPLICATE KEY UPDATE id=id");
+        jdbc.update("""
+                INSERT INTO gateway_call (request_id, app_id, idempotency_key, route_code, request_fingerprint,
+                    pricing_version, pricing_mode, reserved_points, charged_points, input_tokens, output_tokens,
+                    provider_request_id, status, reserve_ledger_id, created_at, updated_at, provider_type, model_name)
+                VALUES (?, 'audit-app', UUID(), 'summary', 'digest', 'v1', 'TOKEN', 5, 1, 4, 2,
+                    UUID(), ?, UUID(), ?, ?, ?, ?)
+                """, id, status, createdAt, createdAt, provider, model);
+        jdbc.update("INSERT INTO model_cost (request_id, amount) VALUES (?, 0.000000000001)", id);
+    }
+
+    // 独立检查历史账期，读取不能发布新版本，漏账、已变更和待复核互斥显示。
+    @Test
+    void auditClosedDays() throws Exception {
+        String url = BASE + "/audit?startDate=2024-02-28&endDate=2024-03-03";
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        login();
+        mvc.perform(get(url.replace("2024-03-03", "2024-05-28")).session(session))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(BASE + "/audit?startDate=2038-01-01&endDate=2038-01-01").session(session))
+                .andExpect(status().isBadRequest());
+        auditCall("audit-before", "2024-02-28 15:59:59", "SETTLED", "deepseek", "flash");
+        auditCall("audit-next", "2024-02-28 16:00:00", "SETTLED", "deepseek", "flash");
+        auditCall("audit-pending", "2024-03-01 00:00:00", "PENDING_REVIEW", "deepseek", "future");
+        auditCall("audit-ignored", "2024-03-03 00:00:00", "RELEASED", "deepseek", "ignored");
+        auditCall("audit-mock", "2024-03-03 00:00:01", "SETTLED", "mock", "ignored");
+        var first = LocalDate.of(2024, 2, 28);
+        var last = LocalDate.of(2024, 3, 3);
+        var exact = List.of(new ProviderBillLineDTO("flash", "0.000000000001", "4", "2"));
+        bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", first.plusDays(1), null, exact));
+        bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", first.plusDays(2), null, List.of()));
+        bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", first.plusDays(3), null, exact));
+        mvc.perform(get(url).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.usageDays").value(3))
+                .andExpect(jsonPath("$.importedDays").value(3))
+                .andExpect(jsonPath("$.issues.length()").value(3))
+                .andExpect(jsonPath("$.issues[0].date").value("2024-03-02"))
+                .andExpect(jsonPath("$.issues[0].issue").value("OPEN"))
+                .andExpect(jsonPath("$.issues[1].pending").value(1))
+                .andExpect(jsonPath("$.issues[2].date").value("2024-02-28"))
+                .andExpect(jsonPath("$.issues[2].settled").value(1))
+                .andExpect(jsonPath("$.issues[2].issue").value("MISSING"))
+                .andExpect(jsonPath("$.issues[2].version").isEmpty())
+                .andExpect(jsonPath("$.issues[2].models[0]").value("flash"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_bill_day WHERE bill_day=?",
+                Integer.class, first)).isZero();
+        bills.review("operator", first.plusDays(3), new ProviderBillReviewDTO(1, "flash", "核实其他系统费用"));
+        jdbc.update("UPDATE gateway_call SET status='RELEASED' WHERE request_id='audit-pending'");
+        jdbc.update("UPDATE gateway_call SET input_tokens=5 WHERE request_id='audit-next'");
+        var result = bills.audit(first, last);
+        assertThat(result.issues()).extracting(ProviderBillIssueVO::issue)
+                .containsExactly(AuditIssue.CHANGED, AuditIssue.CHANGED, AuditIssue.MISSING);
+        assertThat(result.issues().getFirst().models()).containsExactly("future");
+        assertThat(bills.get(first.plusDays(1), null).version()).isOne();
+        assertThat(bills.get(first.plusDays(1), null).confirmedCny()).isEqualTo("0.000000000001");
+        bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", first, null, exact));
+        bills.recheck("operator", first.plusDays(2));
+        bills.recheck("operator", first.plusDays(1));
+        assertThat(bills.audit(first, last).issues()).singleElement().satisfies(issue -> {
+            assertThat(issue.date()).isEqualTo(first.plusDays(1));
+            assertThat(issue.issue()).isEqualTo(AuditIssue.OPEN);
+            assertThat(issue.version()).isEqualTo(2);
+        });
+        bills.review("operator", first.plusDays(1), new ProviderBillReviewDTO(2, "flash", "已核调用明细"));
+        assertThat(bills.audit(first, last).issues()).isEmpty();
+        auditCall("audit-late", "2024-03-01 00:00:01", "SETTLED", "deepseek", "late");
+        assertThat(bills.audit(first, last).issues()).singleElement().satisfies(issue -> {
+            assertThat(issue.issue()).isEqualTo(AuditIssue.CHANGED);
+            assertThat(issue.models()).containsExactly("late");
+        });
+    }
+
+    // 在上海历史夏令时结束前后分别归日，同一查询的首尾均包含在 90 天限制内。
+    @Test
+    void auditHistoricalTimeChange() {
+        var start = LocalDate.of(1990, 7, 15);
+        var end = start.plusDays(89);
+        auditCall("audit-summer", "1990-07-15 15:30:00", "SETTLED", "deepseek", "summer");
+        auditCall("audit-autumn", "1990-10-01 15:30:00", "SETTLED", "deepseek", "autumn");
+        var audit = bills.audit(start, end);
+        assertThat(audit.issues()).extracting(ProviderBillIssueVO::date)
+                .containsExactly(LocalDate.of(1990, 10, 1), LocalDate.of(1990, 7, 16));
+        assertThat(bills.audit(start, start).usageDays()).isZero();
+        assertThat(bills.audit(start.plusDays(1), start.plusDays(1)).usageDays()).isOne();
     }
 
     // 两个导入事务争用同一天时只生成一份账单。

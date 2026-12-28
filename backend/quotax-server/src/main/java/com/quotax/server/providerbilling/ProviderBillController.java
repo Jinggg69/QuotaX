@@ -10,6 +10,7 @@ import com.quotax.common.SecurityConstants;
 import com.quotax.pojo.dto.ProviderBillBatchDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillReviewDTO;
+import com.quotax.pojo.vo.ProviderBillAuditVO;
 import com.quotax.pojo.vo.ProviderBillBatchVO;
 import com.quotax.pojo.vo.ProviderBillSummaryVO;
 import com.quotax.pojo.vo.ProviderBillVO;
@@ -45,6 +46,12 @@ class ProviderBillController {
     List<ProviderBillSummaryVO> list(@RequestParam LocalDate startDate, @RequestParam LocalDate endDate,
                                      @RequestParam(defaultValue = "false") boolean openOnly) {
         return bills.list(startDate, endDate, openOnly);
+    }
+
+    // 按上海自然日只读检查漏导账单、用量变化和未处理差异。
+    @GetMapping(ProviderBillConstants.AUDIT)
+    ProviderBillAuditVO audit(@RequestParam LocalDate startDate, @RequestParam LocalDate endDate) {
+        return bills.audit(startDate, endDate);
     }
 
     // 查询指定日期的当前或历史核对结果。

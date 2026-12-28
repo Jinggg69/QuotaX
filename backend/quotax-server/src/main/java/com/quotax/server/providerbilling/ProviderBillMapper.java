@@ -29,9 +29,11 @@ interface ProviderBillMapper {
     @Select("SELECT current_version FROM provider_bill_day WHERE bill_day = #{day}")
     Integer current(LocalDate day);
 
-    // 汇总上海调用日内真实请求，未终态单独计数，缺少计量时不把部分和当作完整总量。
+    // 按上海调用日和模型一次汇总整段用量，使用业务时区偏移兼容历史夏令时，不依赖 MySQL 时区表。
     @Select("""
-            SELECT COALESCE(NULLIF(g.model_name, ''), 'unknown') AS model_key,
+            SELECT DATE(TIMESTAMPADD(SECOND, IF(g.created_at < #{changeAt}, #{beforeSeconds}, #{afterSeconds}),
+                       g.created_at)) AS bill_day,
+                   COALESCE(NULLIF(g.model_name, ''), 'unknown') AS model_key,
                    SUM(g.status = 'SETTLED'), SUM(g.status <> 'SETTLED'),
                    SUM(g.status = 'SETTLED' AND
                        (c.amount IS NULL OR g.input_tokens IS NULL OR g.output_tokens IS NULL)),
@@ -44,9 +46,11 @@ interface ProviderBillMapper {
             FROM gateway_call g LEFT JOIN model_cost c ON c.request_id = g.request_id
             WHERE g.provider_type = 'deepseek' AND g.status <> 'RELEASED'
               AND g.created_at >= #{start} AND g.created_at < #{end}
-            GROUP BY model_key
+            GROUP BY bill_day, model_key
             """)
-    List<ProviderUsageEntity> usage(@Param("start") Instant start, @Param("end") Instant end);
+    List<ProviderUsageEntity> usage(@Param("start") Instant start, @Param("end") Instant end,
+                                    @Param("changeAt") Instant changeAt, @Param("beforeSeconds") int beforeSeconds,
+                                    @Param("afterSeconds") int afterSeconds);
 
     // 保存每次导入、更正或重新核对的操作人和时间。
     @Insert("""

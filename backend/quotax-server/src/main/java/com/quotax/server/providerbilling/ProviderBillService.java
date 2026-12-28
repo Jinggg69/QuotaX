@@ -16,7 +16,9 @@ import com.quotax.pojo.dto.ProviderBillReviewDTO;
 import com.quotax.pojo.entity.ProviderBillEntity;
 import com.quotax.pojo.entity.ProviderBillLineEntity;
 import com.quotax.pojo.entity.ProviderUsageEntity;
+import com.quotax.pojo.vo.ProviderBillAuditVO;
 import com.quotax.pojo.vo.ProviderBillBatchVO;
+import com.quotax.pojo.vo.ProviderBillIssueVO;
 import com.quotax.pojo.vo.ProviderBillSummaryVO;
 import com.quotax.pojo.vo.ProviderBillVO;
 import com.quotax.server.web.ApiException;
@@ -160,6 +162,61 @@ public class ProviderBillService {
                 .map(ProviderBillService::summary).toList();
     }
 
+    // 一致快照内只读检查完整账期，不创建日键、不更新复核记录，也不将无调用的空白日计为漏账。
+    @Transactional(readOnly = true)
+    public ProviderBillAuditVO audit(LocalDate start, LocalDate end) {
+        validateRange(start, end);
+        if (!end.isBefore(LocalDate.now(clock))) {
+            throw invalid("只能检查已结束的上海自然日");
+        }
+        var local = usage(start, end).stream().collect(Collectors.groupingBy(ProviderUsageEntity::billDay));
+        var versions = mapper.bills(start, end).stream()
+                .collect(Collectors.toMap(ProviderBillEntity::billDay, ProviderBillEntity::version));
+        var lines = mapper.currentLines(start, end).stream()
+                .collect(Collectors.groupingBy(ProviderBillLineEntity::billDay));
+        var issues = new ArrayList<ProviderBillIssueVO>();
+        for (LocalDate day = end; !day.isBefore(start); day = day.minusDays(1)) {
+            var usage = local.getOrDefault(day, List.of());
+            Integer version = versions.get(day);
+            if (version == null && usage.isEmpty()) continue;
+            var saved = lines.getOrDefault(day, List.of());
+            List<String> models;
+            AuditIssue issue;
+            if (version == null) {
+                issue = AuditIssue.MISSING;
+                models = usage.stream().map(ProviderUsageEntity::modelName).sorted().toList();
+            } else {
+                models = changedModels(saved, snapshot(day, billed(saved), saved, usage));
+                issue = AuditIssue.CHANGED;
+                if (models.isEmpty()) {
+                    issue = AuditIssue.OPEN;
+                    models = saved.stream().filter(row -> compare(row).status() == Status.OPEN)
+                            .map(ProviderBillLineEntity::modelName).toList();
+                    if (models.isEmpty()) continue;
+                }
+            }
+            issues.add(new ProviderBillIssueVO(day, issue, version,
+                    usage.stream().mapToLong(ProviderUsageEntity::settled).sum(),
+                    usage.stream().mapToLong(ProviderUsageEntity::pending).sum(), models));
+        }
+        return new ProviderBillAuditVO(start, end, local.size(), versions.size(), issues);
+    }
+
+    // 比较原始核对证据和重算结果，包含新增、变更及所有调用被释放后消失的模型。
+    private static List<String> changedModels(List<ProviderBillLineEntity> saved,
+                                               List<ProviderBillLineEntity> refreshed) {
+        var prior = saved.stream().collect(Collectors.toMap(ProviderBillLineEntity::modelName, row -> row));
+        var changed = new TreeSet<>(prior.keySet());
+        for (var row : refreshed) {
+            if (row.equals(prior.get(row.modelName()))) {
+                changed.remove(row.modelName());
+            } else {
+                changed.add(row.modelName());
+            }
+        }
+        return List.copyOf(changed);
+    }
+
     // 批量回执与账单列表使用相同的每日报表口径。
     private static ProviderBillSummaryVO summary(ProviderBillVO bill) {
         return new ProviderBillSummaryVO(bill.date(), bill.version(), bill.openCount(),
@@ -191,13 +248,29 @@ public class ProviderBillService {
         return report(bill, mapper.lines(day, target));
     }
 
-    // 按模型合并两侧全集，证据未变化的模型沿用复核结果。
+    // 以半开区间查询调用，最长 90 天的上海账期内至多有一次历史时区偏移切换。
+    private List<ProviderUsageEntity> usage(LocalDate start, LocalDate end) {
+        var from = start.atStartOfDay(QuotaConstants.BOOKING_ZONE);
+        var until = end.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE);
+        var change = QuotaConstants.BOOKING_ZONE.getRules().nextTransition(from.toInstant());
+        var changeAt = change == null || !change.getInstant().isBefore(until.toInstant())
+                ? until.toInstant() : change.getInstant();
+        return mapper.usage(from.toInstant(), until.toInstant(), changeAt,
+                from.getOffset().getTotalSeconds(), until.getOffset().getTotalSeconds());
+    }
+
+    // 单日导入、复核和重新核对使用同一套本地计量口径。
     private List<ProviderBillLineEntity> snapshot(LocalDate day, Map<String, ProviderBillLineDTO> input,
-                                                   List<ProviderBillLineEntity> previous) {
+                                                  List<ProviderBillLineEntity> previous) {
+        return snapshot(day, input, previous, usage(day, day));
+    }
+
+    // 按模型合并两侧全集，证据未变化的模型沿用复核结果。
+    private static List<ProviderBillLineEntity> snapshot(LocalDate day, Map<String, ProviderBillLineDTO> input,
+                                                         List<ProviderBillLineEntity> previous,
+                                                         List<ProviderUsageEntity> usageRows) {
         Map<String, ProviderUsageEntity> local = new HashMap<>();
-        mapper.usage(day.atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant(),
-                day.plusDays(1).atStartOfDay(QuotaConstants.BOOKING_ZONE).toInstant())
-                .forEach(row -> local.put(row.modelName(), row));
+        usageRows.forEach(row -> local.put(row.modelName(), row));
         Set<String> models = new TreeSet<>(input.keySet());
         models.addAll(local.keySet());
         Map<String, ProviderBillLineEntity> old = new HashMap<>();
@@ -205,7 +278,7 @@ public class ProviderBillService {
         List<ProviderBillLineEntity> rows = new ArrayList<>();
         for (String model : models) {
             var bill = input.get(model);
-            var usage = local.getOrDefault(model, new ProviderUsageEntity(model, 0, 0, 0, null, null, null));
+            var usage = local.getOrDefault(model, new ProviderUsageEntity(day, model, 0, 0, 0, null, null, null));
             var prior = old.get(model);
             var row = new ProviderBillLineEntity(day, model,
                     bill == null ? null : new BigDecimal(bill.billedCny()).setScale(AMOUNT_SCALE),

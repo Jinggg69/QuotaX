@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runnerImport } from 'vite'
 
-const { module: { billRange, billedTotal, importedLines, validateBill } } = await runnerImport(
+const { module: { auditBills, billRange, billedTotal, importedLines, validateBill } } = await runnerImport(
   './src/providerBills.ts', { configFile: false },
 )
 const { module: { billCsvHeader, parseBillCsv, readBillCsv } } = await runnerImport(
@@ -97,4 +97,17 @@ test('本地文件读取拒绝超限或非 UTF-8 内容', async () => {
   await assert.rejects(readBillCsv(new File([input], 'bill.json')), /1 MB/)
   await assert.rejects(readBillCsv(new File([new Uint8Array(1024 * 1024 + 1)], 'bill.csv')), /1 MB/)
   await assert.rejects(readBillCsv(new File([new Uint8Array([255, 254, 0])], 'bill.csv')), /UTF-8/)
+})
+
+// 即使从待复核列表发起检查，也必须覆盖整个日期范围且允许取消过期请求。
+test('账期检查只读请求独立于列表状态', async t => {
+  const controller = new AbortController()
+  const calls = t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({ issues: [] })))
+  const report = await auditBills({ ...billRange(2, '2024-03-01'), openOnly: true }, controller.signal)
+  assert.deepEqual(report.issues, [])
+  assert.equal(calls.mock.calls.length, 1)
+  const [url, options] = calls.mock.calls[0].arguments
+  assert.equal(url, '/admin/v1/provider-bills/audit?startDate=2024-02-29&endDate=2024-03-01')
+  assert.equal(options.signal, controller.signal)
+  assert.equal(options.method ?? 'GET', 'GET')
 })

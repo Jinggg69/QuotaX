@@ -4,10 +4,12 @@ import { useRoute } from 'vue-router'
 import { yuan } from './analysis'
 import { errorMessage } from './api'
 import { shanghaiYesterday } from './billing'
-import { billedTotal, billRange, fetchBills, type BatchReceipt, type BillQuery, type BillSummary, type ProviderBill } from './providerBills'
+import { auditBills, billedTotal, billRange, fetchBills, type BatchReceipt, type BillAudit, type BillIssue,
+  type BillQuery, type BillSummary, type ProviderBill } from './providerBills'
 import FilterBar from './FilterBar.vue'
 import Icon from './Icon.vue'
 import ModelName from './ModelName.vue'
+import ProviderBillAudit from './ProviderBillAudit.vue'
 import ProviderBillBatch from './ProviderBillBatch.vue'
 import ProviderBillDetail from './ProviderBillDetail.vue'
 import ProviderBillImport from './ProviderBillImport.vue'
@@ -18,23 +20,29 @@ const filters = ref(typeof requested === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(
   ? billRange(1, requested) : billRange(30))
 const applied = ref({ ...filters.value })
 const rows = ref<BillSummary[]>([])
+const auditing = ref(false)
+const audit = ref<BillAudit>()
 const loading = ref(false)
 const error = ref('')
 const selected = ref('')
 const imported = ref<ProviderBill>()
 const adding = ref(false)
+const requestedDate = ref<string>()
+const changedVersion = ref<number>()
 const batching = ref(false)
 const pending = computed(() => rows.value.reduce((sum, row) => sum + row.openCount, 0))
 const total = computed(() => billedTotal(rows.value))
 const missing = computed(() => rows.value.filter(row => row.billedCny === null).length)
 let request: AbortController | undefined
 
-// 只展示最后一次提交的查询，导入或复核后的刷新也会取消过期请求。
-async function load(query: BillQuery) {
+// 账单和账期检查共用日期范围与取消逻辑，检查时读取该时段全部状态。
+async function load(query: BillQuery, check = false) {
   request?.abort()
   request = new AbortController()
   const { signal } = request
-  applied.value = { ...query }
+  auditing.value = check
+  applied.value = { ...query, openOnly: !check && query.openOnly }
+  if (check) filters.value = { ...applied.value }
   error.value = ''
   loading.value = true
   try {
@@ -42,8 +50,13 @@ async function load(query: BillQuery) {
       || Date.parse(query.endDate) - Date.parse(query.startDate) >= 90 * 86400000) {
       throw new Error('请按先后顺序选择日期，查询范围最多 90 天。')
     }
-    const result = await fetchBills(applied.value, signal)
-    if (!signal.aborted) rows.value = result
+    if (check) {
+      const result = await auditBills(applied.value, signal)
+      if (!signal.aborted) audit.value = result
+    } else {
+      const result = await fetchBills(applied.value, signal)
+      if (!signal.aborted) rows.value = result
+    }
   } catch (failure) {
     if (!signal.aborted) error.value = errorMessage(failure)
   } finally {
@@ -51,15 +64,33 @@ async function load(query: BillQuery) {
   }
 }
 
-// 新导入的日期不在当前范围时转到对应日期，并直接展示核对回执。
-function showImport(bill: ProviderBill) {
+// 漏账补录固定目标日期，其他问题打开当前版本，数据变化时提醒先重核。
+function handleIssue(row: BillIssue) {
+  if (row.issue === 'MISSING') {
+    requestedDate.value = row.date
+    adding.value = true
+  } else {
+    if (row.issue === 'CHANGED') changedVersion.value = row.version ?? undefined
+    selected.value = row.date
+  }
+}
+
+// 离开补录后恢复普通导入的可选日期。
+function closeImport() {
   adding.value = false
+  requestedDate.value = undefined
+}
+
+// 补录后刷新原账期检查，普通导入按账单日期刷新列表，并直接显示核对回执。
+function showImport(bill: ProviderBill) {
+  const fromAudit = !!requestedDate.value
+  closeImport()
   imported.value = bill
   selected.value = bill.date
   const { startDate, endDate } = applied.value
   filters.value = bill.date < startDate || bill.date > endDate || error.value
     ? billRange(1, bill.date) : { ...applied.value, openOnly: false }
-  void load(filters.value)
+  void load(filters.value, fromAudit)
 }
 
 // 批量导入成功后按回执中的首尾日期展示所有相关账单。
@@ -71,6 +102,7 @@ function showBatch({ bills }: BatchReceipt) {
 // 清除导入回执，重新打开日期时始终获取最新版本。
 function closeDetail() {
   selected.value = ''
+  changedVersion.value = undefined
   imported.value = undefined
 }
 
@@ -92,19 +124,23 @@ onBeforeUnmount(() => request?.abort())
     </div>
   </header>
   <section class="panel" aria-label="按日核对">
-    <FilterBar :summary="applied.startDate + ' 至 ' + applied.endDate + (applied.openOnly ? ' · 待复核' : '')">
+    <FilterBar :summary="applied.startDate + ' 至 ' + applied.endDate + (auditing ? ' · 账期检查' : applied.openOnly ? ' · 待复核' : '')">
       <form class="usage-filters" @submit.prevent="load(filters)">
         <label>开始日期<input v-model="filters.startDate" type="date" min="1970-01-01" :max="shanghaiYesterday()" required></label>
         <label>结束日期<input v-model="filters.endDate" type="date" :min="filters.startDate" :max="shanghaiYesterday()" required></label>
         <label>核对状态
           <select v-model="filters.openOnly"><option :value="false">全部账单</option><option :value="true">仅待复核</option></select>
         </label>
-        <div class="ledger-actions"><button><Icon name="search" :size="16" />查询账单</button></div>
+        <div class="ledger-actions">
+          <button><Icon name="search" :size="16" />查询账单</button>
+          <button type="button" class="secondary" @click="load(filters, true)">检查账期</button>
+        </div>
       </form>
     </FilterBar>
 
-    <p v-if="loading" role="status" class="muted">正在加载账单…</p>
-    <p v-else-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load(applied)">重试</button></p>
+    <p v-if="loading" role="status" class="muted">{{ auditing ? '正在检查账期…' : '正在加载账单…' }}</p>
+    <p v-else-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load(applied, auditing)">重试</button></p>
+    <ProviderBillAudit v-else-if="auditing && audit" :report="audit" @list="filters = { ...applied }; load(applied)" @handle="handleIssue" />
     <div v-else-if="!rows.length" class="empty">
       <Icon :name="applied.openOnly ? 'check' : 'compare'" :size="32" />
       <h2>{{ applied.openOnly ? '这段时间没有待复核的账单' : '这段时间还没有导入账单' }}</h2>
@@ -150,9 +186,10 @@ onBeforeUnmount(() => request?.abort())
       <p class="muted field-hint">仅当所有模型均有供应商金额且核对完成，才显示整日确认费用。破折号表示暂无金额。</p>
     </template>
   </section>
-  <ProviderBillImport v-if="adding" @close="adding = false" @saved="showImport" @existing="adding = false; selected = $event" />
+  <ProviderBillImport v-if="adding" :requested-date="requestedDate" @close="closeImport" @saved="showImport" @existing="closeImport(); selected = $event" />
   <ProviderBillBatch v-if="batching" @close="batching = false" @saved="showBatch" @view="batching = false; selected = $event" />
-  <ProviderBillDetail v-if="selected" :date="selected" :initial="imported" @close="closeDetail" @changed="load(applied)" />
+  <ProviderBillDetail v-if="selected" :date="selected" :initial="imported" :changed-version="changedVersion"
+    @close="closeDetail" @changed="load(applied, auditing)" />
 </template>
 
 <style scoped>

@@ -3,6 +3,7 @@ package com.quotax.common;
 public final class ProviderBillConstants {
     public static final String PATH = "/provider-bills";
     public static final String BATCH = "/batch";
+    public static final String AUDIT = "/audit";
     public static final String DAY = "/{date}";
     public static final String RECHECK = DAY + "/recheck";
     public static final String REVIEW = DAY + "/review";
@@ -24,6 +25,8 @@ public final class ProviderBillConstants {
     }
 
     public enum Status { MATCHED, OPEN, REVIEWED }
+
+    public enum AuditIssue { MISSING, CHANGED, OPEN }
 
     // 禁止实例化供应商账单常量类。
     private ProviderBillConstants() {}

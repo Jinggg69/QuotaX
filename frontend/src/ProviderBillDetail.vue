@@ -13,11 +13,14 @@ import ProviderBillImport from './ProviderBillImport.vue'
 import SubmitButton from './SubmitButton.vue'
 import { useSuccessFeedback } from './useSuccessFeedback'
 
-const props = defineProps<{ date: string; initial?: ProviderBill; evidenceVersion?: number }>()
+const props = defineProps<{ date: string; initial?: ProviderBill; evidenceVersion?: number; changedVersion?: number }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const bill = ref(props.initial)
 const latest = ref(props.initial?.version ?? 0)
 const historical = computed(() => props.evidenceVersion !== undefined || bill.value?.version !== latest.value)
+const checked = ref(false)
+const needsRecheck = computed(() => !checked.value && !historical.value
+  && props.changedVersion !== undefined && props.changedVersion === bill.value?.version)
 const operations = { IMPORT: '导入', CORRECT: '更正', RECHECK: '重新核对' }
 const loading = ref(false)
 const error = ref('')
@@ -62,13 +65,14 @@ function update(result: ProviderBill, notice: string) {
   emit('changed')
 }
 
-// 重新读取本地结算证据，区分产生新版本与证据未变化。
+// 重新读取本地证据并解除旧快照的复核限制，区分版本变化与数据恢复。
 async function recheck() {
   if (!bill.value || busy.value || historical.value) return
   saving.value = true
   error.value = message.value = ''
   try {
     const result = await recheckBill(props.date)
+    checked.value = true
     update(result, result.version === latest.value ? '核对完成，数据未变化。' : '核对结果已更新至 V' + result.version + '。')
   } catch (failure) { error.value = errorMessage(failure) }
   finally { saving.value = false }
@@ -110,6 +114,9 @@ onMounted(() => { if (!props.initial) void load() })
     <p v-if="loading" role="status" class="muted">正在加载账单明细…</p>
     <p v-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load()">{{ evidenceVersion ? '重试' : '加载当前版本' }}</button></p>
     <template v-if="bill">
+      <p v-if="needsRecheck" role="status" class="warning">
+        账期检查发现本地用量已变化。下方是 V{{ bill.version }} 保存的记录，请先重新核对。
+      </p>
       <div class="panel-heading">
         <div class="heading-inline">
           <strong v-if="evidenceVersion">预警关联账单 V{{ evidenceVersion }}</strong>
@@ -142,7 +149,7 @@ onMounted(() => { if (!props.initial) void load() })
           <div class="ledger-actions">
             <RouterLink class="quota-link" :to="{ path: '/model-costs', query: { date, modelName: line.modelName } }">查看本地调用</RouterLink>
             <button v-if="!historical && line.status === 'OPEN' && !line.pending" class="quiet"
-              :disabled="busy" @click="startReview(line)">复核差异</button>
+              :disabled="busy || needsRecheck" @click="startReview(line)">复核差异</button>
           </div>
         </header>
         <p v-if="line.differences.length" class="difference" :class="{ attention: line.status === 'OPEN' }">
