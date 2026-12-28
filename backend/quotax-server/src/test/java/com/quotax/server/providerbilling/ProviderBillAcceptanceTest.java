@@ -45,6 +45,7 @@ class ProviderBillAcceptanceTest {
     private static final String DATABASE = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
     private static final String BASE = "/admin/v1/provider-bills";
     private static final String BATCH = BASE + "/batch";
+    private static final String RECHECK_BATCH = BATCH + "/recheck";
     private static final String DAY = BASE + "/2025-08-01";
     private static final String BODY = """
             {"provider":"deepseek","currency":"CNY","date":"2025-08-01","lines":[
@@ -358,6 +359,57 @@ class ProviderBillAcceptanceTest {
                 .containsExactly(LocalDate.of(1990, 10, 1), LocalDate.of(1990, 7, 16));
         assertThat(bills.audit(start, start).usageDays()).isZero();
         assertThat(bills.audit(start.plusDays(1), start.plusDays(1)).usageDays()).isOne();
+    }
+
+    // 验证批量重核的版本保护、原子性、操作人和复核记录，保留未选择日期的快照。
+    @Test
+    void recheckSelectedDates() throws Exception {
+        login();
+        var first = LocalDate.of(2024, 10, 10);
+        var middle = first.plusDays(1);
+        var last = first.plusDays(2);
+        var line = new ProviderBillLineDTO("flash", "0.000000000001", "4", "2");
+        var other = new ProviderBillLineDTO("pro", "1", "4", "2");
+        for (var day : List.of(first, middle, last)) {
+            bills.upload("importer", new ProviderBillDTO("deepseek", "CNY", day, null, List.of(line, other)));
+            bills.review("reviewer", day, new ProviderBillReviewDTO(1, "pro", "核对额外费用"));
+            auditCall("late-" + day, day + " 10:00:00", "SETTLED", "deepseek", "flash");
+        }
+        String batch = """
+                {"bills":[{"date":"2024-10-12","version":1},{"date":"2024-10-10","version":1}]}
+                """;
+        mvc.perform(post(RECHECK_BATCH).session(session).contentType("application/json").content(batch))
+                .andExpect(status().isForbidden());
+        submit(RECHECK_BATCH, batch.replace("10-12", "10-10")).andExpect(status().isBadRequest());
+        submit(RECHECK_BATCH, batch.replace("10-12", "01-12")).andExpect(status().isBadRequest());
+        submit(RECHECK_BATCH, batch.replace(":1", ":0")).andExpect(status().isBadRequest());
+        submit(RECHECK_BATCH, "{\"bills\":[]}").andExpect(status().isBadRequest());
+        submit(RECHECK_BATCH, batch.replace("10-12", "10-13")).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_bill_day WHERE bill_day='2024-10-13'",
+                Integer.class)).isZero();
+        bills.recheck("another", last);
+        submit(RECHECK_BATCH, batch).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("2024-10-12")));
+        assertThat(bills.get(first, null).version()).isOne();
+        String refreshed = batch.replaceFirst(":1", ":2");
+        submit(RECHECK_BATCH, refreshed).andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedCount").value(1))
+                .andExpect(jsonPath("$.unchangedCount").value(1))
+                .andExpect(jsonPath("$.bills[0].date").value("2024-10-10"))
+                .andExpect(jsonPath("$.bills[0].confirmedCny").value("1.000000000001"))
+                .andExpect(jsonPath("$.bills[0].version").value(2))
+                .andExpect(jsonPath("$.bills[1].version").value(2));
+        var saved = bills.get(first, null);
+        assertThat(saved.operatorName()).isEqualTo("operator");
+        assertThat(saved.operation()).isEqualTo("RECHECK");
+        assertThat(saved.lines().get(1).reviewedBy()).isEqualTo("reviewer");
+        assertThat(bills.get(first, 1).openCount()).isOne();
+        assertThat(bills.get(middle, null).version()).isOne();
+        assertThat(bills.get(last, null).operatorName()).isEqualTo("another");
+        submit(RECHECK_BATCH, batch.replace(":1", ":2")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedCount").value(0)).andExpect(jsonPath("$.unchangedCount").value(2));
+        assertThat(bills.get(first, null)).isEqualTo(saved);
+        assertThat(bills.audit(first, last).issues()).extracting(ProviderBillIssueVO::date).containsExactly(middle);
     }
 
     // 两个导入事务争用同一天时只生成一份账单。

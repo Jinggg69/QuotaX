@@ -3,6 +3,7 @@ package com.quotax.common;
 public final class ProviderBillConstants {
     public static final String PATH = "/provider-bills";
     public static final String BATCH = "/batch";
+    public static final String BATCH_RECHECK = BATCH + "/recheck";
     public static final String AUDIT = "/audit";
     public static final String DAY = "/{date}";
     public static final String RECHECK = DAY + "/recheck";

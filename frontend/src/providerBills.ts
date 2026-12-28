@@ -3,6 +3,7 @@ import { shanghaiYesterday } from './billing'
 import { decimal } from './cost'
 
 const path = '/provider-bills'
+export const batchDays = 31
 export const differences = {
   MISSING_PROVIDER: '供应商缺少明细',
   MISSING_LOCAL: '本地缺少调用',
@@ -88,6 +89,12 @@ export interface BillInput {
 
 export interface BatchReceipt {
   importedCount: number
+  unchangedCount: number
+  bills: BillSummary[]
+}
+
+export interface RecheckReceipt {
+  updatedCount: number
   unchangedCount: number
   bills: BillSummary[]
 }
@@ -199,6 +206,16 @@ export function importBillBatch(bills: BillInput[]) {
 // 用最新本地计量依据重新核对当日账单。
 export function recheckBill(date: string) {
   return change<ProviderBill>(path + '/' + date + '/recheck', 'POST')
+}
+
+// 批量重核仅发送选中的日期和检查时版本，不回传模型、用量或金额。
+export function recheckBillBatch(days: BillIssue[]) {
+  if (!days.length || days.length > batchDays || new Set(days.map(row => row.date)).size !== days.length
+    || days.some(row => row.issue !== 'CHANGED' || !row.version || row.version < 1 || !Number.isInteger(row.version))) {
+    throw new Error('请从本地用量变化的日期中选择 1 至 ' + batchDays + ' 份不同的账单。')
+  }
+  const bills = days.map(({ date, version }) => ({ date, version }))
+  return change<RecheckReceipt>(path + '/batch/recheck', 'POST', { bills })
 }
 
 // 按账单版本与模型提交差异复核依据。

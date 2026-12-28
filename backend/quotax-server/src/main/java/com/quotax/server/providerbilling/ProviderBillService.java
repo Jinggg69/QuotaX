@@ -10,6 +10,7 @@ import java.util.stream.Collectors;
 import com.quotax.common.ApiErrorCodes;
 import com.quotax.common.QuotaConstants;
 import com.quotax.pojo.dto.ProviderBillBatchDTO;
+import com.quotax.pojo.dto.ProviderBillBatchRecheckDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillLineDTO;
 import com.quotax.pojo.dto.ProviderBillReviewDTO;
@@ -17,6 +18,7 @@ import com.quotax.pojo.entity.ProviderBillEntity;
 import com.quotax.pojo.entity.ProviderBillLineEntity;
 import com.quotax.pojo.entity.ProviderUsageEntity;
 import com.quotax.pojo.vo.ProviderBillAuditVO;
+import com.quotax.pojo.vo.ProviderBillBatchRecheckVO;
 import com.quotax.pojo.vo.ProviderBillBatchVO;
 import com.quotax.pojo.vo.ProviderBillIssueVO;
 import com.quotax.pojo.vo.ProviderBillSummaryVO;
@@ -117,9 +119,71 @@ public class ProviderBillService {
         mapper.lockDay(day);
         int version = current(day);
         var previous = mapper.lines(day, version);
-        var rows = snapshot(day, billed(previous), previous);
-        return rows.equals(previous) ? report(mapper.find(day, version), previous)
-                : save(day, version, operator, RECHECK_OPERATION, rows);
+        return recheckLocked(operator, mapper.find(day, version), previous, usage(day, day));
+    }
+
+    // 按日期顺序取得同一批日锁，先核对全部版本，再刷新选中日期，任一冲突整批回滚。
+    @Transactional
+    public ProviderBillBatchRecheckVO recheckBatch(String operator, ProviderBillBatchRecheckDTO batch) {
+        var selected = new TreeMap<LocalDate, Integer>();
+        for (var bill : batch.bills()) {
+            if (selected.put(bill.date(), bill.version()) != null) {
+                throw invalid(bill.date() + " 重复，请每个日期只选择一次");
+            }
+        }
+        if (selected.isEmpty() || selected.size() > MAX_BATCH_DAYS) {
+            throw invalid("每次请选择 1 至 " + MAX_BATCH_DAYS + " 份账单");
+        }
+        LocalDate start = selected.firstKey();
+        LocalDate end = selected.lastKey();
+        validateClosedRange(start, end);
+        selected.keySet().forEach(mapper::lockDay);
+        var bills = mapper.bills(start, end).stream().collect(Collectors.toMap(ProviderBillEntity::billDay, b -> b));
+        for (var entry : selected.entrySet()) {
+            var bill = bills.get(entry.getKey());
+            if (bill == null || bill.version() != entry.getValue()) {
+                throw conflict(entry.getKey() + " 的账单版本已失效，整批未更新，请重新检查账期");
+            }
+        }
+        var previous = currentLines(start, end);
+        var local = dailyUsage(start, end);
+        var results = new ArrayList<ProviderBillSummaryVO>();
+        int updated = 0;
+        for (var day : selected.keySet()) {
+            var bill = bills.get(day);
+            var result = recheckLocked(operator, bill, previous.getOrDefault(day, List.of()),
+                    local.getOrDefault(day, List.of()));
+            if (result.version() != bill.version()) updated++;
+            results.add(summary(result));
+        }
+        return new ProviderBillBatchRecheckVO(updated, selected.size() - updated, results);
+    }
+
+    // 从持锁版本还原供应商明细，只重算本地依据，证据相同则沿用原版本及复核记录。
+    private ProviderBillVO recheckLocked(String operator, ProviderBillEntity bill,
+                                         List<ProviderBillLineEntity> previous, List<ProviderUsageEntity> local) {
+        var rows = snapshot(bill.billDay(), billed(previous), previous, local);
+        return rows.equals(previous) ? report(bill, previous)
+                : save(bill.billDay(), bill.version(), operator, RECHECK_OPERATION, rows);
+    }
+
+    // 以当前已发布版本为准，一次取回账期内的所有明细。
+    private Map<LocalDate, List<ProviderBillLineEntity>> currentLines(LocalDate start, LocalDate end) {
+        return mapper.currentLines(start, end).stream()
+                .collect(Collectors.groupingBy(ProviderBillLineEntity::billDay));
+    }
+
+    // 账期检查和重核共用按日分组的本地计量记录。
+    private Map<LocalDate, List<ProviderUsageEntity>> dailyUsage(LocalDate start, LocalDate end) {
+        return usage(start, end).stream().collect(Collectors.groupingBy(ProviderUsageEntity::billDay));
+    }
+
+    // 只接受已结束的上海自然日，避免把当天仍在产生的用量用于整日核对。
+    private void validateClosedRange(LocalDate start, LocalDate end) {
+        validateRange(start, end);
+        if (!end.isBefore(LocalDate.now(clock))) {
+            throw invalid("只能检查已结束的上海自然日");
+        }
     }
 
     // 仅接受基于当前证据的复核，幂等重试保留首次操作人及时间。
@@ -154,8 +218,7 @@ public class ProviderBillService {
     @Transactional(readOnly = true)
     public List<ProviderBillSummaryVO> list(LocalDate start, LocalDate end, boolean openOnly) {
         validateRange(start, end);
-        var rows = mapper.currentLines(start, end).stream()
-                .collect(Collectors.groupingBy(ProviderBillLineEntity::billDay));
+        var rows = currentLines(start, end);
         return mapper.bills(start, end).stream()
                 .map(bill -> report(bill, rows.getOrDefault(bill.billDay(), List.of())))
                 .filter(bill -> !openOnly || bill.openCount() > 0)
@@ -165,15 +228,11 @@ public class ProviderBillService {
     // 一致快照内只读检查完整账期，不创建日键、不更新复核记录，也不将无调用的空白日计为漏账。
     @Transactional(readOnly = true)
     public ProviderBillAuditVO audit(LocalDate start, LocalDate end) {
-        validateRange(start, end);
-        if (!end.isBefore(LocalDate.now(clock))) {
-            throw invalid("只能检查已结束的上海自然日");
-        }
-        var local = usage(start, end).stream().collect(Collectors.groupingBy(ProviderUsageEntity::billDay));
+        validateClosedRange(start, end);
+        var local = dailyUsage(start, end);
         var versions = mapper.bills(start, end).stream()
                 .collect(Collectors.toMap(ProviderBillEntity::billDay, ProviderBillEntity::version));
-        var lines = mapper.currentLines(start, end).stream()
-                .collect(Collectors.groupingBy(ProviderBillLineEntity::billDay));
+        var lines = currentLines(start, end);
         var issues = new ArrayList<ProviderBillIssueVO>();
         for (LocalDate day = end; !day.isBefore(start); day = day.minusDays(1)) {
             var usage = local.getOrDefault(day, List.of());

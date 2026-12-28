@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runnerImport } from 'vite'
 
-const { module: { auditBills, billRange, billedTotal, importedLines, validateBill } } = await runnerImport(
+const { module: { auditBills, billRange, billedTotal, importedLines, recheckBillBatch, validateBill } } = await runnerImport(
   './src/providerBills.ts', { configFile: false },
 )
 const { module: { billCsvHeader, parseBillCsv, readBillCsv } } = await runnerImport(
@@ -110,4 +110,27 @@ test('账期检查只读请求独立于列表状态', async t => {
   assert.equal(url, '/admin/v1/provider-bills/audit?startDate=2024-02-29&endDate=2024-03-01')
   assert.equal(options.signal, controller.signal)
   assert.equal(options.method ?? 'GET', 'GET')
+})
+
+// 只允许提交版本明确且有变化的账单，禁止提交整份账期检查明细和越界日期集合。
+test('批量重核仅上送勾选的日期和版本', async t => {
+  const first = { date: '2024-02-26', issue: 'CHANGED', version: 3, models: ['a'], settled: 1, pending: 0 }
+  const next = { ...first, date: '2024-02-29', version: 4 }
+  const calls = t.mock.method(globalThis, 'fetch', url => Promise.resolve(Response.json(
+    url.endsWith('/csrf') ? { headerName: 'X-CSRF-TOKEN', token: 'test-only' } : { updatedCount: 2 },
+  )))
+  for (const choices of [[], [first, first], [{ ...first, version: 0 }], [{ ...first, issue: 'OPEN' }],
+    [{ ...first, issue: 'MISSING', version: null }], Array.from({ length: 32 }, (_, i) => ({ ...first, date: String(i) }))]) {
+    assert.throws(() => recheckBillBatch(choices))
+  }
+  assert.equal(calls.mock.calls.length, 0)
+  assert.equal((await recheckBillBatch([first, next])).updatedCount, 2)
+  assert.equal(calls.mock.calls.length, 2)
+  const [url, options] = calls.mock.calls[1].arguments
+  assert.equal(url, '/admin/v1/provider-bills/batch/recheck')
+  assert.equal(options.method, 'POST')
+  assert.equal(options.headers.get('X-CSRF-TOKEN'), 'test-only')
+  assert.deepEqual(JSON.parse(options.body), { bills: [
+    { date: first.date, version: 3 }, { date: next.date, version: 4 },
+  ] })
 })

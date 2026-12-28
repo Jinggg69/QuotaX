@@ -8,9 +8,11 @@ import com.quotax.common.ApiPaths;
 import com.quotax.common.ProviderBillConstants;
 import com.quotax.common.SecurityConstants;
 import com.quotax.pojo.dto.ProviderBillBatchDTO;
+import com.quotax.pojo.dto.ProviderBillBatchRecheckDTO;
 import com.quotax.pojo.dto.ProviderBillDTO;
 import com.quotax.pojo.dto.ProviderBillReviewDTO;
 import com.quotax.pojo.vo.ProviderBillAuditVO;
+import com.quotax.pojo.vo.ProviderBillBatchRecheckVO;
 import com.quotax.pojo.vo.ProviderBillBatchVO;
 import com.quotax.pojo.vo.ProviderBillSummaryVO;
 import com.quotax.pojo.vo.ProviderBillVO;
@@ -58,6 +60,12 @@ class ProviderBillController {
     @GetMapping(ProviderBillConstants.DAY)
     ProviderBillVO get(@PathVariable LocalDate date, @RequestParam(required = false) Integer version) {
         return bills.get(date, version);
+    }
+
+    // 按账期检查时的版本批量重核，任意日期已更新时整批停止。
+    @PostMapping(ProviderBillConstants.BATCH_RECHECK)
+    ProviderBillBatchRecheckVO recheckBatch(Principal operator, @Valid @RequestBody ProviderBillBatchRecheckDTO batch) {
+        return bills.recheckBatch(operator.getName(), batch);
     }
 
     // 在待核验调用处理完毕后重新汇总当前账单。

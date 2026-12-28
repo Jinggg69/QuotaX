@@ -1,9 +1,8 @@
 import { shanghaiYesterday } from './billing'
-import { validateBill, type BillInput, type ImportLine } from './providerBills'
+import { batchDays, validateBill, type BillInput, type ImportLine } from './providerBills'
 
 const fields = ['provider', 'currency', 'date', 'modelName', 'billedCny', 'inputTokens', 'outputTokens']
 export const billCsvHeader = fields.join(',')
-export const batchDays = 31
 
 // 模板七列均为单行标量，允许成对双引号，拒绝额外分隔符和多行内容。
 function columns(row: string, position: number) {

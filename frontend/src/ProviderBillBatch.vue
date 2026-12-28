@@ -3,10 +3,11 @@ import { computed, ref } from 'vue'
 import { errorMessage } from './api'
 import { yuan } from './analysis'
 import { shanghaiYesterday } from './billing'
-import { batchDays, billCsvHeader, readBillCsv } from './providerBillCsv'
-import { billedTotal, importBillBatch, type BatchReceipt, type BillInput } from './providerBills'
+import { billCsvHeader, readBillCsv } from './providerBillCsv'
+import { batchDays, billedTotal, importBillBatch, type BatchReceipt, type BillInput } from './providerBills'
 import Icon from './Icon.vue'
 import Overlay from './Overlay.vue'
+import ProviderBillResults from './ProviderBillResults.vue'
 import SubmitButton from './SubmitButton.vue'
 
 const emit = defineEmits<{ close: []; saved: [result: BatchReceipt]; view: [date: string] }>()
@@ -65,28 +66,7 @@ async function save() {
         <h2 role="status">新增 {{ receipt.importedCount }} 天，已有 {{ receipt.unchangedCount }} 天内容相同</h2>
         <strong>{{ yuan(total) }}</strong>
       </div>
-      <div class="table-wrap" role="region" aria-label="每日核对结果" tabindex="0">
-        <table class="records">
-          <thead><tr><th>账单日期</th><th>版本</th><th class="num">供应商费用（元）</th><th>核对状态</th><th class="num">操作</th></tr></thead>
-          <tbody>
-            <tr v-for="day in receipt.bills" :key="day.date">
-              <td data-label="账单日期">{{ day.date }}</td>
-              <td data-label="版本">V{{ day.version }}</td>
-              <td data-label="供应商费用（元）" class="num">{{ yuan(day.billedCny) }}</td>
-              <td data-label="核对状态">
-                <span v-if="day.openCount" class="badge badge-danger">{{ day.openCount }} 项待复核</span>
-                <span v-else-if="day.confirmedCny !== null" class="badge badge-success">已确认</span>
-                <span v-else class="badge badge-neutral">无确认金额</span>
-              </td>
-              <td data-label="操作" class="num">
-                <button class="link-button" :aria-label="'查看 ' + day.date + ' 核对明细'" @click="emit('view', day.date)">
-                  查看明细<Icon name="right" :size="14" />
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <ProviderBillResults :bills="receipt.bills" @view="emit('view', $event)" />
       <p class="muted field-hint">合计包含内容相同的账单。已有账单保留原核对结果，如需更新本地用量，请在明细页重新核对。</p>
       <footer class="ledger-actions"><button @click="dismiss">完成</button></footer>
     </template>

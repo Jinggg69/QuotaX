@@ -13,6 +13,7 @@ import ProviderBillAudit from './ProviderBillAudit.vue'
 import ProviderBillBatch from './ProviderBillBatch.vue'
 import ProviderBillDetail from './ProviderBillDetail.vue'
 import ProviderBillImport from './ProviderBillImport.vue'
+import ProviderBillRecheck from './ProviderBillRecheck.vue'
 
 const requested = useRoute().query.date
 const filters = ref(typeof requested === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(requested)
@@ -29,6 +30,7 @@ const imported = ref<ProviderBill>()
 const adding = ref(false)
 const requestedDate = ref<string>()
 const changedVersion = ref<number>()
+const rechecking = ref<BillIssue[]>([])
 const batching = ref(false)
 const pending = computed(() => rows.value.reduce((sum, row) => sum + row.openCount, 0))
 const total = computed(() => billedTotal(rows.value))
@@ -140,7 +142,8 @@ onBeforeUnmount(() => request?.abort())
 
     <p v-if="loading" role="status" class="muted">{{ auditing ? '正在检查账期…' : '正在加载账单…' }}</p>
     <p v-else-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load(applied, auditing)">重试</button></p>
-    <ProviderBillAudit v-else-if="auditing && audit" :report="audit" @list="filters = { ...applied }; load(applied)" @handle="handleIssue" />
+    <ProviderBillAudit v-else-if="auditing && audit" :report="audit" @list="filters = { ...applied }; load(applied)"
+      @handle="handleIssue" @batch="rechecking = $event" />
     <div v-else-if="!rows.length" class="empty">
       <Icon :name="applied.openOnly ? 'check' : 'compare'" :size="32" />
       <h2>{{ applied.openOnly ? '这段时间没有待复核的账单' : '这段时间还没有导入账单' }}</h2>
@@ -188,6 +191,8 @@ onBeforeUnmount(() => request?.abort())
   </section>
   <ProviderBillImport v-if="adding" :requested-date="requestedDate" @close="closeImport" @saved="showImport" @existing="closeImport(); selected = $event" />
   <ProviderBillBatch v-if="batching" @close="batching = false" @saved="showBatch" @view="batching = false; selected = $event" />
+  <ProviderBillRecheck v-if="rechecking.length" :days="rechecking" @close="rechecking = []"
+    @refresh="load(applied, true)" @view="rechecking = []; selected = $event" />
   <ProviderBillDetail v-if="selected" :date="selected" :initial="imported" :changed-version="changedVersion"
     @close="closeDetail" @changed="load(applied, auditing)" />
 </template>

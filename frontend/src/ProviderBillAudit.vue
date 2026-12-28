@@ -4,9 +4,10 @@ import { auditLabels, type BillAudit, type BillIssue } from './providerBills'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ report: BillAudit }>()
-const emit = defineEmits<{ list: []; handle: [row: BillIssue] }>()
+const emit = defineEmits<{ list: []; handle: [row: BillIssue]; batch: [days: BillIssue[]] }>()
 const selected = ref<BillIssue['issue'] | ''>('')
 const rows = computed(() => props.report.issues.filter(row => !selected.value || row.issue === selected.value))
+const changed = computed(() => rows.value.filter(row => row.issue === 'CHANGED'))
 const actions = { MISSING: '补录账单', CHANGED: '查看并重核', OPEN: '查看差异' }
 </script>
 
@@ -27,6 +28,7 @@ const actions = { MISSING: '补录账单', CHANGED: '查看并重核', OPEN: '�
             {{ label }}（{{ report.issues.filter(row => row.issue === key).length }}）
           </option>
         </select>
+        <button v-if="changed.length > 1" class="secondary" @click="emit('batch', changed)">批量重核</button>
         <button class="link-button" @click="emit('list')">返回账单列表</button>
       </div>
     </div>
