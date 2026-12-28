@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
 class ModelCostMigrationTest {
-    // 将隔离库从 V6 逐步升级至 V9，验证原账务及价格不变，预算默认关闭。
+    // 将隔离库从 V6 逐步升级至 V10，验证账务、价格和历史预警保持原状。
     @Test
     void upgradeFromV6() {
         String database = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
@@ -39,6 +39,16 @@ class ModelCostMigrationTest {
             Flyway.configure().dataSource(source).target("9").load().migrate();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_budget WHERE enabled", Integer.class)).isZero();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_alert", Integer.class)).isZero();
+            jdbc.update("INSERT INTO cost_budget VALUES (1,'2026-12-01',10,80,true,'ops',NOW())");
+            jdbc.update("""
+                    INSERT INTO cost_alert (id,cost_day,budget_version,basis,alert_level,threshold_percent,
+                        amount,triggered_at,acknowledged_by,acknowledged_at)
+                    VALUES (UUID(),'2026-12-01',1,'ESTIMATED','WARNING',80,8,NOW(),'ops',NOW())
+                    """);
+            Flyway.configure().dataSource(source).target("10").load().migrate();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_alert WHERE resolved_at IS NULL "
+                    + "AND acknowledged_by='ops' AND amount=8", Integer.class)).isOne();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_alert_source", Integer.class)).isZero();
             assertThat(jdbc.queryForList("SELECT * FROM model_price ORDER BY model_name")).isEqualTo(prices);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_bill", Integer.class)).isZero();
             assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);

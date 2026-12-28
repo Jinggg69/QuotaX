@@ -3,6 +3,7 @@ package com.quotax.common;
 public final class CostBudgetConstants {
     public static final String PATH = "/cost-budget";
     public static final String CHECK = "/check";
+    public static final String HISTORY = "/history";
     public static final String ALERTS = "/alerts";
     public static final String COUNT = ALERTS + "/unread-count";
     public static final String DETAIL = ALERTS + "/{id}";

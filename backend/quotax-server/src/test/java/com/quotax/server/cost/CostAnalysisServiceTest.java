@@ -39,7 +39,7 @@ class CostAnalysisServiceTest {
         var row = new CostMetricsEntity(null, 1, 1, 0, 0, BigDecimal.ZERO,
                 new BigDecimal("9223372036854775808"), null, null, null, null);
         when(mapper.daily(any())).thenReturn(List.of(row));
-        when(mapper.models(any())).thenReturn(List.of(new CostGroupEntity("model", 1, BigDecimal.ZERO)));
+        when(mapper.models(any())).thenReturn(List.of(new CostGroupEntity("model", "model", 1, BigDecimal.ZERO)));
         var report = service.analyze(start, start, null, null);
         assertThat(report.summary().estimatedCny()).isEqualTo("0");
         assertThat(report.summary().chargedPoints()).isEqualTo("9223372036854775808");

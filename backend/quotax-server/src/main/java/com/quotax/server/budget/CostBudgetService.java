@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -16,12 +17,18 @@ import com.quotax.pojo.dto.CostBudgetDTO;
 import com.quotax.pojo.entity.CostAlertEntity;
 import com.quotax.pojo.entity.CostAlertThresholdEntity;
 import com.quotax.pojo.entity.CostBudgetEntity;
-import com.quotax.pojo.vo.*;
+import com.quotax.pojo.vo.BudgetReportVO;
+import com.quotax.pojo.vo.BudgetUsageVO;
+import com.quotax.pojo.vo.CostBudgetChangeVO;
+import com.quotax.pojo.vo.CostBudgetHistoryVO;
+import com.quotax.pojo.vo.CostBudgetVO;
 import com.quotax.server.cost.CostAnalysisService;
 import com.quotax.server.providerbilling.ProviderBillService;
 import com.quotax.server.web.ApiException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import static com.quotax.common.CostBudgetConstants.*;
@@ -32,13 +39,16 @@ public class CostBudgetService {
     private final CostAnalysisService costs;
     private final ProviderBillService bills;
     private final Clock clock;
+    private final boolean autoScanEnabled;
 
     // 复用成本分析的上海调用日和供应商账单的整日确认规则。
-    CostBudgetService(CostBudgetMapper mapper, CostAnalysisService costs, ProviderBillService bills, Clock clock) {
+    CostBudgetService(CostBudgetMapper mapper, CostAnalysisService costs, ProviderBillService bills, Clock clock,
+                      @Value("${quotax.cost-budget.scan-enabled:true}") boolean autoScanEnabled) {
         this.mapper = mapper;
         this.costs = costs;
         this.bills = bills;
         this.clock = clock.withZone(QuotaConstants.BOOKING_ZONE);
+        this.autoScanEnabled = autoScanEnabled;
     }
 
     // 只读查询当天或历史预算，不因查看报表生成通知。
@@ -48,8 +58,25 @@ public class CostBudgetService {
         return daily(day, mapper.policy(day), false, mapper.policy(LocalDate.now(clock)).enabled());
     }
 
+    // 多取一条旧版本作为对比依据和下一页起点，新增版本不会导致翻页重复。
+    @Transactional(readOnly = true)
+    public CostBudgetHistoryVO history(Integer throughVersion) {
+        if (throughVersion != null && throughVersion < 1) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "预算版本无效");
+        }
+        var rows = mapper.history(throughVersion == null ? Integer.MAX_VALUE : throughVersion, PAGE_SIZE + 1);
+        var changes = new ArrayList<CostBudgetChangeVO>();
+        for (int i = 0; i < rows.size() && i < PAGE_SIZE; i++) {
+            var before = i + 1 < rows.size() ? rows.get(i + 1) : null;
+            changes.add(new CostBudgetChangeVO(settings(rows.get(i)),
+                    before == null ? null : decimal(before.dailyCny()),
+                    before == null ? null : before.warningPercent(), before == null ? null : before.enabled()));
+        }
+        return new CostBudgetHistoryVO(changes, rows.size() > PAGE_SIZE ? rows.get(PAGE_SIZE).version() : null);
+    }
+
     // 版本校验防止并发覆盖，同一配置重复保存不改变版本。
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public BudgetReportVO save(String operator, CostBudgetDTO request) {
         mapper.lock();
         LocalDate day = LocalDate.now(clock);
@@ -69,7 +96,7 @@ public class CostBudgetService {
     }
 
     // 手动补查历史日期时使用当日规则，全局暂停期间不新建预警。
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public BudgetReportVO check(LocalDate date) {
         mapper.lock();
         var day = checkedDate(date);
@@ -77,12 +104,12 @@ public class CostBudgetService {
     }
 
     // 定时检查近期结算和迟到的确认账单，跳过从未开启及已经暂停的预算。
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public void scan() {
         mapper.lock();
         LocalDate today = LocalDate.now(clock);
         if (!mapper.policy(today).enabled()) return;
-        LocalDate start = today.minusDays(CONFIRMATION_DAYS - 1);
+        LocalDate start = today.minusDays(CONFIRMATION_DAYS);
         var policies = mapper.policies(start, today);
         Map<LocalDate, List<CostAlertThresholdEntity>> history = mapper.thresholds(start, today).stream()
                 .collect(Collectors.groupingBy(CostAlertThresholdEntity::day));
@@ -112,11 +139,15 @@ public class CostBudgetService {
             evaluate(day, policy, Basis.ESTIMATED, estimate, null, history);
             evaluate(day, policy, Basis.CONFIRMED, confirmed, billVersion, history);
         }
-        var settings = policy.version() == 0 ? null : new CostBudgetVO(policy.version(), policy.effectiveDay(),
-                decimal(policy.dailyCny()), policy.warningPercent(), policy.enabled(), policy.operatorName(), policy.updatedAt());
-        return new BudgetReportVO(day, settings, usage(estimate, policy), usage(confirmed, policy),
+        return new BudgetReportVO(day, settings(policy), usage(estimate, policy), usage(confirmed, policy),
                 metrics == null ? 0 : metrics.estimated(), metrics == null ? 0 : metrics.missing(),
-                metrics == null ? 0 : metrics.pending(), billVersion, monitoringEnabled);
+                metrics == null ? 0 : metrics.pending(), billVersion, monitoringEnabled, autoScanEnabled);
+    }
+
+    // 预算报表和变更记录统一输出真实版本及金额，不向运营展示内部锁行。
+    private static CostBudgetVO settings(CostBudgetEntity policy) {
+        return policy.version() == 0 ? null : new CostBudgetVO(policy.version(), policy.effectiveDay(),
+                decimal(policy.dailyCny()), policy.warningPercent(), policy.enabled(), policy.operatorName(), policy.updatedAt());
     }
 
     // 金额直接与精确阈值比较，使用率仅作展示，向下截断避免提前显示为达标。
@@ -136,7 +167,7 @@ public class CostBudgetService {
         return amount.compareTo(threshold) >= 0 ? Level.WARNING : null;
     }
 
-    // 仅在升级时落一条新通知，重复扫描不覆盖首次证据或重新打开已读项。
+    // 首次越线时原子保存预警和来源，重复扫描不重写证据或重新打开已读项。
     private void evaluate(LocalDate day, CostBudgetEntity policy, Basis basis, BigDecimal amount, Integer billVersion,
                           List<CostAlertThresholdEntity> history) {
         if (!policy.enabled() || amount == null) return;
@@ -145,8 +176,13 @@ public class CostBudgetService {
         int threshold = level == Level.LIMIT ? LIMIT_PERCENT : policy.warningPercent();
         if (history.stream().anyMatch(row -> row.version() == policy.version()
                 && row.basis() == basis && row.threshold() >= threshold)) return;
-        mapper.alert(new CostAlertEntity(UUID.randomUUID().toString(), day, policy.version(), basis,
+        String id = UUID.randomUUID().toString();
+        mapper.alert(new CostAlertEntity(id, day, policy.version(), basis,
                 level, threshold, amount, billVersion, clock.instant()));
+        if (basis == Basis.ESTIMATED) {
+            var sources = costs.alertSources(day);
+            if (!sources.isEmpty()) mapper.addSources(id, sources);
+        }
     }
 
     // 限定查询与补查的调用日范围。
@@ -164,28 +200,4 @@ public class CostBudgetService {
         return amount == null ? null : amount.stripTrailingZeros().toPlainString();
     }
 
-    // 返回同一事务下的总数、未读数与分页明细。
-    @Transactional(readOnly = true)
-    public CostAlertPageVO alerts(boolean unreadOnly, int page) {
-        if (page < 1) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "页码无效");
-        }
-        long unread = unread();
-        long total = unreadOnly ? unread : mapper.count(false);
-        return new CostAlertPageVO(total, unread, page, PAGE_SIZE,
-                mapper.alerts(unreadOnly, PAGE_SIZE, (page - 1L) * PAGE_SIZE));
-    }
-
-    // 查询运营团队共享的未读通知数。
-    public long unread() {
-        return mapper.count(true);
-    }
-
-    // 重复确认同一预警保持首次处理结果。
-    @Transactional
-    public void acknowledge(String id, String operator) {
-        if (mapper.acknowledge(id, operator, clock.instant()) == 0 && !mapper.exists(id)) {
-            throw new ApiException(HttpStatus.NOT_FOUND, ApiErrorCodes.COST_ALERT_NOT_FOUND, "预警不存在");
-        }
-    }
 }

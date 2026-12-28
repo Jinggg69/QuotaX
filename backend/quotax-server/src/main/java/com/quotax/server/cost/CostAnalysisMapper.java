@@ -35,13 +35,16 @@ interface CostAnalysisMapper {
               + ModelCostMapper.FILTERED_CALLS + " GROUP BY call_day WITH ROLLUP</script>")
     List<CostMetricsEntity> daily(@Param("q") CostQueryDTO query);
 
-    // 按估算总金额排序后截取应用榜单，同额以应用编号稳定排序。
-    @Select("<script>SELECT g.app_id" + GROUP_COST
-            + " GROUP BY g.app_id ORDER BY estimated_cny DESC, g.app_id LIMIT #{limit}</script>")
+    // 先截取应用榜单再关联名称，确保预警留存触发时的名称。
+    @Select("<script>SELECT top_apps.app_id, a.name, top_apps.estimated, top_apps.estimated_cny"
+            + " FROM (SELECT g.app_id" + GROUP_COST
+            + " GROUP BY g.app_id ORDER BY estimated_cny DESC, g.app_id LIMIT #{limit}) top_apps"
+            + " JOIN application a ON a.id = top_apps.app_id"
+            + " ORDER BY top_apps.estimated_cny DESC, top_apps.app_id</script>")
     List<CostGroupEntity> applications(@Param("q") CostQueryDTO query, @Param("limit") int limit);
 
-    // 按请求模型聚合全部有估算快照的已结算调用。
-    @Select("<script>SELECT g.model_name" + GROUP_COST
+    // 按请求模型聚合已结算费用，使用原始模型名作为展示名称。
+    @Select("<script>SELECT g.model_name, g.model_name AS display_name" + GROUP_COST
             + " GROUP BY g.model_name ORDER BY estimated_cny DESC, g.model_name</script>")
     List<CostGroupEntity> models(@Param("q") CostQueryDTO query);
 }
