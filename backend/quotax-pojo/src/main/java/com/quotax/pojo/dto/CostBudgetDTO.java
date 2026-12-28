@@ -12,9 +12,10 @@ public record CostBudgetDTO(
         @NotNull @Min(1) @Max(CostBudgetConstants.LIMIT_PERCENT - 1) Integer warningPercent,
         @NotNull Boolean enabled) {
 
-    // 禁止将小数截成整数或将数值转为开关，金额只能使用十进制字符串。
+    // 严格校验四个配置字段，拒绝将写错位置的应用编号静默忽略后修改共享预算。
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
     static CostBudgetDTO fromJson(Map<String, Object> fields) {
+        if (fields.size() != 4) throw new IllegalArgumentException("预算设置字段无效");
         return new CostBudgetDTO(
                 fields.get("version") instanceof Integer version ? version : null,
                 fields.get("dailyCny") instanceof String amount ? amount : null,

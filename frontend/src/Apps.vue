@@ -125,7 +125,10 @@ function revoke(app: Application, key: Key) {
         <h2 id="keys-heading">{{ selected ? selected.name + '的 Key' : 'API Key' }}</h2>
         <button v-if="selected" :disabled="busy" @click="issue(selected)"><Icon name="plus" :size="16" />签发 Key</button>
       </div>
-      <div v-if="selected" class="muted app-id">应用编号 <CopyValue :value="selected.id" label="应用编号" /></div>
+      <div v-if="selected" class="muted app-id">
+        应用编号 <CopyValue :value="selected.id" label="应用编号" />
+        <RouterLink class="quota-link" :to="{ path: '/cost-budget', query: { appId: selected.id } }">查看应用预算</RouterLink>
+      </div>
       <div v-if="issued" class="issued warning" role="status">
         <strong>请保存此 Key，明文仅在签发时展示。</strong>
         <label>Key 明文<input readonly :value="issued.secret" @focus="($event.target as HTMLInputElement).select()"></label>

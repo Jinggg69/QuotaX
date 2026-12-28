@@ -20,6 +20,7 @@ export interface BudgetUsage {
 
 export interface BudgetReport {
   date: string
+  appId: string | null
   budget: (BudgetSettings & { effectiveDay: string; operatorName: string; updatedAt: string }) | null
   estimated: BudgetUsage
   confirmed: BudgetUsage
@@ -45,6 +46,8 @@ export interface BudgetHistory {
 
 export interface BudgetAlert {
   id: string
+  appId: string | null
+  appName: string | null
   date: string
   budgetVersion: number
   basis: 'ESTIMATED' | 'CONFIRMED'
@@ -84,6 +87,7 @@ export interface AlertPage {
   pageSize: number
   total: number
   unread: number
+  globalUnread: number
   unresolved: number
   records: BudgetAlert[]
 }
@@ -112,30 +116,37 @@ export function progressWidth(percent: string | null) {
   return Math.min(100, Math.max(0, Number(percent) || 0)) + '%'
 }
 
-// 按上海调用日读取预算或触发手动检查。
-export function fetchBudget(date: string, check = false, signal?: AbortSignal) {
-  const query = date ? '?' + new URLSearchParams({ date }) : ''
+// 统一编码预算范围，省略应用编号表示共享预算。
+function budgetQuery(appId?: string | null, params: Record<string, string> = {}) {
+  const query = new URLSearchParams(params)
+  if (appId) query.set('appId', appId)
+  return query.size ? '?' + query : ''
+}
+
+// 按上海调用日及预算范围读取报表或触发手动检查。
+export function fetchBudget(date: string, check = false, signal?: AbortSignal, appId?: string) {
+  const query = budgetQuery(appId, date ? { date } : {})
   return check ? change<BudgetReport>(path + '/check' + query, 'POST', undefined, signal)
     : api<BudgetReport>(path + query, { signal })
 }
 
-// 以打开设置时的版本提交当天配置。
-export function saveBudget(settings: BudgetSettings) {
-  return change<BudgetReport>(path, 'POST', settings)
+// 以打开设置时的范围和版本提交当天配置。
+export function saveBudget(settings: BudgetSettings, appId?: string | null) {
+  return change<BudgetReport>(path + budgetQuery(appId), 'POST', settings)
 }
 
-// 按版本号向前查询，避免其他运营保存配置后翻页重复。
-export function fetchBudgetHistory(throughVersion: number | undefined, signal: AbortSignal) {
-  const query = throughVersion === undefined ? '' : '?throughVersion=' + throughVersion
+// 在同一范围按版本号向前查询，避免其他运营保存配置后翻页重复。
+export function fetchBudgetHistory(throughVersion: number | undefined, signal: AbortSignal, appId?: string | null) {
+  const query = budgetQuery(appId, throughVersion === undefined ? {} : { throughVersion: String(throughVersion) })
   return api<BudgetHistory>(path + '/history' + query, { signal })
 }
 
-// 分开筛选未读通知和所有待处理预警。
-export function fetchAlerts(filter: AlertFilter, page: number, signal: AbortSignal) {
-  const query = new URLSearchParams({
+// 按应用、阅读与处理状态筛选，未指定应用时查看全团队预警。
+export function fetchAlerts(filter: AlertFilter, page: number, signal: AbortSignal, appId?: string) {
+  const query = budgetQuery(appId, {
     unreadOnly: String(filter === 'unread'), unresolvedOnly: String(filter === 'unresolved'), page: String(page),
   })
-  return api<AlertPage>(path + '/alerts?' + query, { signal })
+  return api<AlertPage>(path + '/alerts' + query, { signal })
 }
 
 // 查询触发时的预算、费用来源及不可覆盖的处置说明。

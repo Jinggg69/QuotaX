@@ -3,7 +3,29 @@ import { test } from 'node:test'
 import { runnerImport } from 'vite'
 
 const { module: { validBudget, warningAmount, progressWidth, unreadBudgetAlerts, fetchAlerts, fetchAlertDetail, resolveAlert,
-  fetchBudgetHistory, refreshBudgetAlerts, setUnreadBudgetAlerts } } = await runnerImport('./src/costBudget.ts', { configFile: false })
+  fetchBudget, saveBudget, fetchBudgetHistory, refreshBudgetAlerts, setUnreadBudgetAlerts } } = await runnerImport('./src/costBudget.ts', { configFile: false })
+
+// 范围通过查询参数传递，读写、补查、历史和预警筛选不可丢失应用编号。
+test('单应用的预算读写和核查使用相同范围', async t => {
+  const { signal } = new AbortController()
+  const calls = t.mock.method(globalThis, 'fetch', path => Promise.resolve(Response.json(
+    path.endsWith('/session/csrf') ? { headerName: 'X-CSRF', token: 'test-only' } : {},
+  )))
+  const settings = { version: 0, dailyCny: '10', warningPercent: 80, enabled: true }
+  const appId = 'app&one'
+  await fetchBudget('2026-12-25', false, signal, appId)
+  await saveBudget(settings, appId)
+  await fetchBudget('2026-12-25', true, signal, appId)
+  await fetchBudgetHistory(3, signal, appId)
+  await fetchAlerts('unread', 1, signal, appId)
+  const requests = calls.mock.calls.map(call => call.arguments).filter(([path]) => !path.endsWith('/session/csrf'))
+  assert.equal(requests.length, 5)
+  for (const [path] of requests) assert.equal(new URL(path, 'http://localhost').searchParams.get('appId'), appId)
+  assert.deepEqual(JSON.parse(requests[1][1].body), settings)
+  assert.equal(requests[2][1].method, 'POST')
+  await saveBudget(settings, null)
+  assert.equal(calls.mock.calls.at(-1).arguments[0], '/admin/v1/cost-budget')
+})
 
 // 从预警进入时限制可见版本，直接查看则从最新设置开始。
 test('设置记录以预警关联版本为查询上界', async t => {

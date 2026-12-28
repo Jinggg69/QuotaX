@@ -10,6 +10,7 @@ import java.util.Map;
 
 import com.quotax.common.CostBudgetConstants.Dimension;
 import com.quotax.common.ModelCostConstants;
+import com.quotax.pojo.entity.BudgetEstimateEntity;
 import com.quotax.pojo.entity.CostAlertSourceEntity;
 import com.quotax.pojo.entity.CostGroupEntity;
 import com.quotax.pojo.entity.CostMetricsEntity;
@@ -30,17 +31,24 @@ public class CostAnalysisService {
         this.mapper = mapper;
     }
 
-    // 预算检查沿用成本分析的日统计，不额外查询排行和模型占比。
+    // 预算报表沿用指定范围的日统计，不额外查询排行和模型占比。
     @Transactional(readOnly = true)
-    public List<CostMetricsEntity> dailyMetrics(LocalDate start, LocalDate end) {
-        return mapper.daily(ModelCostService.costQuery(start, end, null, null, 0)).stream()
+    public CostMetricsEntity budgetMetrics(LocalDate day, String appId) {
+        return mapper.daily(ModelCostService.costQuery(day, day, appId, null, 0)).stream()
+                .filter(row -> row.day() != null).findFirst().orElse(null);
+    }
+
+    // 一次获取所有日估算，排除跨天总计，避免按应用重复扫描调用记录。
+    @Transactional(readOnly = true)
+    public List<BudgetEstimateEntity> budgetEstimates(LocalDate start, LocalDate end, boolean applications) {
+        return mapper.budgetEstimates(ModelCostService.costQuery(start, end, null, null, 0), applications).stream()
                 .filter(row -> row.day() != null).toList();
     }
 
-    // 仅在估算预警首次越线时读取同一事务快照下的应用前十和完整模型分组。
+    // 首次越线时在同一事务快照中保存对应范围的应用与模型构成。
     @Transactional(readOnly = true)
-    public List<CostAlertSourceEntity> alertSources(LocalDate day) {
-        var query = ModelCostService.costQuery(day, day, null, null, 0);
+    public List<CostAlertSourceEntity> alertSources(LocalDate day, String appId) {
+        var query = ModelCostService.costQuery(day, day, appId, null, 0);
         var sources = new ArrayList<CostAlertSourceEntity>();
         addSources(sources, Dimension.APPLICATION, mapper.applications(query, ModelCostConstants.APPLICATION_RANK_LIMIT));
         addSources(sources, Dimension.MODEL, mapper.models(query));

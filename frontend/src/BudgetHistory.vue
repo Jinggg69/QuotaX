@@ -6,7 +6,7 @@ import { formatShanghaiTime } from './billing'
 import { fetchBudgetHistory, type BudgetChange } from './costBudget'
 import Overlay from './Overlay.vue'
 
-const props = defineProps<{ throughVersion?: number }>()
+const props = defineProps<{ throughVersion?: number; appId: string | null; appName: string }>()
 const emit = defineEmits<{ close: [] }>()
 const records = ref<BudgetChange[]>([])
 const nextVersion = ref<number | null | undefined>(props.throughVersion)
@@ -14,13 +14,13 @@ const request = new AbortController()
 const loading = ref(false)
 const error = ref('')
 
-// 依次追加更早的设置记录，重试时继续使用上次成功返回的版本上界。
+// 在同一预算范围内追加更早的记录，重试时继续使用上次成功返回的版本上界。
 async function load() {
   if (loading.value || nextVersion.value === null) return
   loading.value = true
   error.value = ''
   try {
-    const page = await fetchBudgetHistory(nextVersion.value, request.signal)
+    const page = await fetchBudgetHistory(nextVersion.value, request.signal, props.appId)
     records.value.push(...page.records)
     nextVersion.value = page.nextVersion
   } catch (failure) {
@@ -37,6 +37,7 @@ onBeforeUnmount(() => request.abort())
 <template>
   <Overlay title="预算设置记录" kind="wide" @close="emit('close')">
     <p class="muted intro">
+      <strong>{{ appId ? appName : '共享预算' }}</strong>　
       <template v-if="throughVersion">显示预警关联的 V{{ throughVersion }} 及更早版本。</template>
       每次变更从设置当天生效，历史日期按当天最后一个版本统计。
     </p>

@@ -95,7 +95,7 @@ class CostBudgetAcceptanceTest {
                 initial.replace("\"2\"", "2"), initial.replace("\"2\"", "\"0\""))) {
             submit(BASE, invalid).andExpect(status().isBadRequest());
         }
-        assertThat(budgets.report(null).budget()).isNull();
+        assertThat(budgets.report(null, null).budget()).isNull();
         submit(BASE, initial).andExpect(status().isOk()).andExpect(jsonPath("$.budget.version").value(1))
                 .andExpect(jsonPath("$.monitoringEnabled").value(true))
                 .andExpect(jsonPath("$.autoScanEnabled").value(false))
@@ -150,8 +150,8 @@ class CostBudgetAcceptanceTest {
         submit(path + "/resolve", body).andExpect(status().isOk());
         submit(path + "/resolve", body.replace("已核查", "修改")).andExpect(status().isConflict());
         submit(BASE + "/alerts/" + UUID.randomUUID() + "/resolve", body).andExpect(status().isNotFound());
-        assertThat(alerts.alerts(false, true, 1).total()).isEqualTo(2);
-        var confirmed = alerts.alerts(true, false, 1).records().stream()
+        assertThat(alerts.alerts(false, true, 1, null).total()).isEqualTo(2);
+        var confirmed = alerts.alerts(true, false, 1, null).records().stream()
                 .filter(row -> row.basis() == Basis.CONFIRMED).findFirst().orElseThrow();
         bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", day, 1,
                 List.of(new ProviderBillLineDTO("deepseek-flash", "0.80", "129", "81"))));
@@ -171,8 +171,8 @@ class CostBudgetAcceptanceTest {
         var winner = alerts.detail(confirmed.id()).alert();
         assertThat(winner.acknowledgedBy()).isEqualTo(winner.resolvedBy());
         assertThat(alerts.unread()).isOne();
-        assertThat(alerts.alerts(false, true, 1).total()).isOne();
-        assertThat(alerts.alerts(false, false, 1).total()).isEqualTo(3);
+        assertThat(alerts.alerts(false, true, 1, null).total()).isOne();
+        assertThat(alerts.alerts(false, false, 1, null).total()).isEqualTo(3);
     }
 
     // 同时尝试关闭一条预警，只有首个写入可以成功。
@@ -201,10 +201,10 @@ class CostBudgetAcceptanceTest {
                     """, app, app);
             jdbc.update("INSERT INTO model_cost (request_id, amount) VALUES (?, 0.1)", app);
         }
-        var latest = budgets.save("operator", new CostBudgetDTO(3, "1.5", 80, true));
+        var latest = budgets.save("operator", new CostBudgetDTO(3, "1.5", 80, true), null);
         assertThat(latest.estimated().remainingCny()).isEqualTo("-0.5");
         budgets.scan();
-        var triggered = alerts.alerts(false, false, 1).records().stream()
+        var triggered = alerts.alerts(false, false, 1, null).records().stream()
                 .filter(row -> row.budgetVersion() == 4).toList();
         assertThat(triggered).hasSize(1);
         var detail = alerts.detail(triggered.getFirst().id());
@@ -226,7 +226,7 @@ class CostBudgetAcceptanceTest {
                 .andExpect(jsonPath("$.records[0].budget.dailyCny").value("1"))
                 .andExpect(jsonPath("$.records[0].previousDailyCny").value("2"))
                 .andExpect(jsonPath("$.records[1].previousEnabled").doesNotExist());
-        var all = budgets.history(null);
+        var all = budgets.history(null, null);
         assertThat(all.records()).hasSize(4);
         assertThat(all.records().getFirst().previousEnabled()).isFalse();
         assertThat(all.records().getFirst().previousWarningPercent()).isEqualTo(70);
@@ -234,26 +234,54 @@ class CostBudgetAcceptanceTest {
         assertThat(all.records().get(1).previousEnabled()).isTrue();
         assertThat(all.nextVersion()).isNull();
         for (int version = 5; version <= 21; version++) {
-            jdbc.update("INSERT INTO cost_budget VALUES (?, '2026-12-26', ?, 80, true, 'ops', NOW())",
+            jdbc.update("INSERT INTO cost_budget VALUES (?, '2026-12-26', ?, 80, true, 'ops', NOW(), NULL)",
                     version, version);
         }
-        var first = budgets.history(null);
+        var first = budgets.history(null, null);
         assertThat(first.records()).hasSize(20);
         assertThat(first.records().getLast().budget().version()).isEqualTo(2);
         assertThat(first.records().getLast().previousDailyCny()).isEqualTo("2");
         assertThat(first.nextVersion()).isOne();
-        budgets.save("ops", new CostBudgetDTO(21, "22", 80, true));
-        var last = budgets.history(first.nextVersion());
+        budgets.save("ops", new CostBudgetDTO(21, "22", 80, true), null);
+        var last = budgets.history(first.nextVersion(), null);
         assertThat(last.records()).hasSize(1);
         assertThat(last.records().getFirst().budget().version()).isOne();
         assertThat(last.nextVersion()).isNull();
     }
 
-    // 核对鉴权、版本冲突、阈值升级、来源留存、并发处置和暂停。
+    // 运营应用接口拒绝无效范围，版本前后值、预警记录和角标分别遵循各自范围。
+    private void verifyApplicationScope() throws Exception {
+        String app = "?appId=budget";
+        String initial = CONFIG.replace("version\":1", "version\":0");
+        submit(BASE, initial.replace("{", "{\"appId\":\"budget\",")).andExpect(status().isBadRequest());
+        submit(BASE + "?appId=missing", initial).andExpect(status().isNotFound());
+        submit(BASE + "?appId=", initial).andExpect(status().isNotFound());
+        mvc.perform(get(BASE + app).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.budget").doesNotExist()).andExpect(jsonPath("$.appId").value("budget"))
+                .andExpect(jsonPath("$.estimated.amountCny").value("1"));
+        long unread = alerts.unread();
+        submit(BASE + app, initial).andExpect(status().isOk()).andExpect(jsonPath("$.budget.version").value(23))
+                .andExpect(jsonPath("$.estimated.level").value("LIMIT"));
+        submit(BASE + app, initial.replace("80", "75")).andExpect(status().isConflict());
+        submit(BASE + "/check" + app + "&date=2026-12-25", "").andExpect(status().isOk())
+                .andExpect(jsonPath("$.billVersion").doesNotExist()).andExpect(jsonPath("$.budget").doesNotExist());
+        mvc.perform(get(BASE + "/history" + app).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.records.length()").value(1))
+                .andExpect(jsonPath("$.records[0].previousDailyCny").doesNotExist());
+        mvc.perform(get(BASE + "/alerts" + app + "&unreadOnly=true").session(session))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.unread").value(1))
+                .andExpect(jsonPath("$.globalUnread").value((int) unread + 1))
+                .andExpect(jsonPath("$.records[0].appId").value("budget"))
+                .andExpect(jsonPath("$.records[0].appName").value("new-name"));
+        assertThat(budgets.report(null, null).budget().version()).isEqualTo(22);
+        assertThat(budgets.history(null, null).records().getFirst().budget().version()).isEqualTo(22);
+    }
+
+    // 核对鉴权、版本冲突、阈值升级、来源留存、并发处置和应用隔离。
     @Test
     void budgetLifecycle() throws Exception {
         try {
-            assertThat(budgets.report(null).budget()).isNull();
+            assertThat(budgets.report(null, null).budget()).isNull();
             mvc.perform(get(BASE)).andExpect(status().isUnauthorized());
             submit("/admin/v1/session/login", null).andExpect(status().isNoContent());
             mvc.perform(post(BASE).session(session)).andExpect(status().isForbidden());
@@ -265,15 +293,15 @@ class CostBudgetAcceptanceTest {
                     .andExpect(jsonPath("$.pendingCount").value(1)).andExpect(jsonPath("$.estimated.level").value("WARNING"));
             submit(BASE, CONFIG).andExpect(jsonPath("$.budget.version").value(2));
             submit(BASE, CONFIG.replace("80", "75")).andExpect(status().isConflict());
-            var warning = alerts.alerts(true, false, 1).records().getFirst();
+            var warning = alerts.alerts(true, false, 1, null).records().getFirst();
             assertThat(warning.level()).isEqualTo(Level.WARNING);
             submit(BASE + "/alerts/" + warning.id() + "/ack", "").andExpect(status().isNoContent());
             alerts.acknowledge(warning.id(), "other");
             budgets.scan();
             assertThat(alerts.unread()).isZero();
-            assertThat(alerts.alerts(false, false, 1).records().getFirst().acknowledgedBy()).isEqualTo("operator");
+            assertThat(alerts.alerts(false, false, 1, null).records().getFirst().acknowledgedBy()).isEqualTo("operator");
             jdbc.update("UPDATE model_cost SET amount=1 WHERE request_id='today'");
-            assertThat(budgets.report(null).estimated().level()).isEqualTo(Level.LIMIT);
+            assertThat(budgets.report(null, null).estimated().level()).isEqualTo(Level.LIMIT);
             assertThat(alerts.unread()).isZero();
             try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
                 var first = pool.submit(budgets::scan);
@@ -286,28 +314,29 @@ class CostBudgetAcceptanceTest {
             bills.upload("operator", new ProviderBillDTO("deepseek", "CNY", day, null,
                     List.of(new ProviderBillLineDTO("deepseek-flash", "1.6", "129", "81"))));
             budgets.scan();
-            assertThat(budgets.report(day).confirmed().amountCny()).isNull();
+            assertThat(budgets.report(day, null).confirmed().amountCny()).isNull();
             assertThat(alerts.unread()).isOne();
             bills.review("operator", day, new ProviderBillReviewDTO(1, "deepseek-flash", "已核实"));
             budgets.scan();
             submit(BASE + "/check?date=2026-12-25", "").andExpect(status().isOk())
                     .andExpect(jsonPath("$.confirmed.usedPercent").value("80.00"))
                     .andExpect(jsonPath("$.estimated.usedPercent").value("40.00"));
-            assertThat(alerts.alerts(false, false, 1).total()).isEqualTo(3);
-            assertThat(alerts.alerts(true, false, 1).records()).anyMatch(row -> row.basis() == Basis.CONFIRMED
+            assertThat(alerts.alerts(false, false, 1, null).total()).isEqualTo(3);
+            assertThat(alerts.alerts(true, false, 1, null).records()).anyMatch(row -> row.basis() == Basis.CONFIRMED
                     && row.budgetVersion() == 1 && row.billVersion() == 1 && row.level() == Level.WARNING);
             mvc.perform(get(BASE + "/alerts/unread-count").session(session)).andExpect(content().string("2"));
             mvc.perform(get(BASE + "/alerts?unreadOnly=true").session(session))
                     .andExpect(jsonPath("$.records.length()").value(2));
-            budgets.save("operator", new CostBudgetDTO(2, "0.1", 70, false));
+            budgets.save("operator", new CostBudgetDTO(2, "0.1", 70, false), null);
             budgets.scan();
-            assertThat(budgets.check(null).estimated().level()).isNull();
-            assertThat(budgets.report(day).budget().enabled()).isTrue();
-            assertThat(budgets.check(day).monitoringEnabled()).isFalse();
+            assertThat(budgets.check(null, null).estimated().level()).isNull();
+            assertThat(budgets.report(day, null).budget().enabled()).isTrue();
+            assertThat(budgets.check(day, null).monitoringEnabled()).isFalse();
             assertThat(alerts.unread()).isEqualTo(2);
             verifyResolution(warning.id(), day);
             verifyRankedSources();
             verifyHistory();
+            verifyApplicationScope();
             assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);
         } finally {
             assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DB);

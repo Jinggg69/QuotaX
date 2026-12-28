@@ -12,7 +12,7 @@ import org.apache.ibatis.annotations.*;
 @Mapper
 interface CostBudgetMapper {
     String POLICIES = """
-            SELECT version, effective_day, daily_cny, warning_percent, enabled, operator_name, updated_at
+            SELECT version, effective_day, daily_cny, warning_percent, enabled, operator_name, updated_at, app_id
             FROM cost_budget
             """;
 
@@ -20,28 +20,39 @@ interface CostBudgetMapper {
     @Select("SELECT version FROM cost_budget WHERE version = 0 FOR UPDATE")
     int lock();
 
-    // 查找该上海自然日最后生效的预算。
-    @Select(POLICIES + " WHERE effective_day <= #{day} ORDER BY effective_day DESC, version DESC LIMIT 1")
-    CostBudgetEntity policy(LocalDate day);
+    // 持有配置锁时分配全局唯一的版本号，避免不同应用版本碰撞。
+    @Select("SELECT MAX(version) + 1 FROM cost_budget")
+    int nextVersion();
 
-    // 以版本上界向前翻查真实设置记录，排除内部锁行。
-    @Select(POLICIES + " WHERE version BETWEEN 1 AND #{through} ORDER BY version DESC LIMIT #{limit}")
-    List<CostBudgetEntity> history(@Param("through") int through, @Param("limit") int limit);
+    // 按应用或共享范围查询最后生效的预算，未配置时只回退到内部零版本。
+    @Select(POLICIES + """
+            WHERE effective_day <= #{day} AND (app_id <=> #{appId} OR version = 0)
+            ORDER BY effective_day DESC, version DESC LIMIT 1
+            """)
+    CostBudgetEntity policy(@Param("day") LocalDate day, @Param("appId") String appId);
 
-    // 批量读取检查区间内的每日最终版本及区间开始时有效的版本。
+    // 以版本上界向前翻查同一范围内的设置记录，排除内部锁行。
+    @Select(POLICIES + """
+            WHERE app_id <=> #{appId} AND version BETWEEN 1 AND #{through} ORDER BY version DESC LIMIT #{limit}
+            """)
+    List<CostBudgetEntity> history(@Param("through") int through, @Param("limit") int limit, @Param("appId") String appId);
+
+    // 按预算范围批量读取检查区间内的每日最终版本及区间开始前的最后版本。
     @Select(POLICIES + """
             WHERE version IN (
                 SELECT MAX(version) FROM cost_budget WHERE effective_day BETWEEN #{start} AND #{end}
-                GROUP BY effective_day
-            ) OR version = (SELECT MAX(version) FROM cost_budget WHERE effective_day < #{start})
-            ORDER BY version DESC
+                GROUP BY app_id, effective_day
+                UNION ALL
+                SELECT MAX(version) FROM cost_budget WHERE effective_day < #{start} GROUP BY app_id
+            )
+            ORDER BY effective_day DESC, version DESC
             """)
     List<CostBudgetEntity> policies(@Param("start") LocalDate start, @Param("end") LocalDate end);
 
     // 追加不可变的配置版本，历史预警继续引用原上限。
     @Insert("""
-            INSERT INTO cost_budget (version, effective_day, daily_cny, warning_percent, enabled, operator_name, updated_at)
-            VALUES (#{version}, #{effectiveDay}, #{dailyCny}, #{warningPercent}, #{enabled}, #{operatorName}, #{updatedAt})
+            INSERT INTO cost_budget (version, effective_day, daily_cny, warning_percent, enabled, operator_name, updated_at, app_id)
+            VALUES (#{version}, #{effectiveDay}, #{dailyCny}, #{warningPercent}, #{enabled}, #{operatorName}, #{updatedAt}, #{appId})
             """)
     void save(CostBudgetEntity policy);
 

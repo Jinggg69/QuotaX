@@ -31,36 +31,41 @@ class CostBudgetController {
         this.alerts = alerts;
     }
 
-    // 只读查看指定日期的预算使用情况，默认上海今天。
+    // 只读查看指定日期的预算使用情况，省略应用时查看共享预算。
     @GetMapping
-    BudgetReportVO report(@RequestParam(required = false) LocalDate date) {
-        return budgets.report(date);
+    BudgetReportVO report(@RequestParam(required = false) LocalDate date,
+                          @RequestParam(required = false) String appId) {
+        return budgets.report(date, appId);
     }
 
-    // 从最新或指定的预警关联版本向前查询预算变更。
+    // 从指定版本向前查询同一应用或共享预算的变更。
     @GetMapping(CostBudgetConstants.HISTORY)
-    CostBudgetHistoryVO history(@RequestParam(required = false) Integer throughVersion) {
-        return budgets.history(throughVersion);
+    CostBudgetHistoryVO history(@RequestParam(required = false) Integer throughVersion,
+                                @RequestParam(required = false) String appId) {
+        return budgets.history(throughVersion, appId);
     }
 
-    // 修改日预算并立即检查今天的费用。
+    // 修改指定范围的日预算并立即检查今天的费用。
     @PostMapping
-    BudgetReportVO save(Principal operator, @Valid @RequestBody CostBudgetDTO request) {
-        return budgets.save(operator.getName(), request);
+    BudgetReportVO save(Principal operator, @Valid @RequestBody CostBudgetDTO request,
+                        @RequestParam(required = false) String appId) {
+        return budgets.save(operator.getName(), request, appId);
     }
 
-    // 手动检查指定日期，支持补查较早的供应商账单。
+    // 按范围手动检查指定日期，共享预算支持补查供应商账单。
     @PostMapping(CostBudgetConstants.CHECK)
-    BudgetReportVO check(@RequestParam(required = false) LocalDate date) {
-        return budgets.check(date);
+    BudgetReportVO check(@RequestParam(required = false) LocalDate date,
+                         @RequestParam(required = false) String appId) {
+        return budgets.check(date, appId);
     }
 
-    // 按阅读及处理状态分页查看站内预警。
+    // 按应用、阅读及处理状态分页查看预警，默认显示全团队记录。
     @GetMapping(CostBudgetConstants.ALERTS)
     CostAlertPageVO alerts(@RequestParam(defaultValue = "false") boolean unreadOnly,
                            @RequestParam(defaultValue = "false") boolean unresolvedOnly,
-                           @RequestParam(defaultValue = "1") int page) {
-        return alerts.alerts(unreadOnly, unresolvedOnly, page);
+                           @RequestParam(defaultValue = "1") int page,
+                           @RequestParam(required = false) String appId) {
+        return alerts.alerts(unreadOnly, unresolvedOnly, page, appId);
     }
 
     // 为导航栏提供轻量的未读计数。

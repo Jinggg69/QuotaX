@@ -5,6 +5,7 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +24,7 @@ import com.quotax.pojo.vo.CostBudgetChangeVO;
 import com.quotax.pojo.vo.CostBudgetHistoryVO;
 import com.quotax.pojo.vo.CostBudgetVO;
 import com.quotax.server.cost.CostAnalysisService;
+import com.quotax.server.identity.IdentityService;
 import com.quotax.server.providerbilling.ProviderBillService;
 import com.quotax.server.web.ApiException;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,33 +40,38 @@ public class CostBudgetService {
     private final CostBudgetMapper mapper;
     private final CostAnalysisService costs;
     private final ProviderBillService bills;
+    private final IdentityService identity;
     private final Clock clock;
     private final boolean autoScanEnabled;
 
-    // 复用成本分析的上海调用日和供应商账单的整日确认规则。
+    // 复用应用校验、成本分析的上海调用日及供应商整日确认规则。
     CostBudgetService(CostBudgetMapper mapper, CostAnalysisService costs, ProviderBillService bills, Clock clock,
+                      IdentityService identity,
                       @Value("${quotax.cost-budget.scan-enabled:true}") boolean autoScanEnabled) {
         this.mapper = mapper;
         this.costs = costs;
         this.bills = bills;
+        this.identity = identity;
         this.clock = clock.withZone(QuotaConstants.BOOKING_ZONE);
         this.autoScanEnabled = autoScanEnabled;
     }
 
-    // 只读查询当天或历史预算，不因查看报表生成通知。
+    // 查询共享或单应用的历史报表，不因查看报表生成通知。
     @Transactional(readOnly = true)
-    public BudgetReportVO report(LocalDate date) {
+    public BudgetReportVO report(LocalDate date, String appId) {
+        if (appId != null) identity.requireApp(appId);
         var day = checkedDate(date);
-        return daily(day, mapper.policy(day), false, mapper.policy(LocalDate.now(clock)).enabled());
+        return daily(day, appId, mapper.policy(day, appId), false, mapper.policy(LocalDate.now(clock), appId).enabled());
     }
 
     // 多取一条旧版本作为对比依据和下一页起点，新增版本不会导致翻页重复。
     @Transactional(readOnly = true)
-    public CostBudgetHistoryVO history(Integer throughVersion) {
+    public CostBudgetHistoryVO history(Integer throughVersion, String appId) {
+        if (appId != null) identity.requireApp(appId);
         if (throughVersion != null && throughVersion < 1) {
             throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "预算版本无效");
         }
-        var rows = mapper.history(throughVersion == null ? Integer.MAX_VALUE : throughVersion, PAGE_SIZE + 1);
+        var rows = mapper.history(throughVersion == null ? Integer.MAX_VALUE : throughVersion, PAGE_SIZE + 1, appId);
         var changes = new ArrayList<CostBudgetChangeVO>();
         for (int i = 0; i < rows.size() && i < PAGE_SIZE; i++) {
             var before = i + 1 < rows.size() ? rows.get(i + 1) : null;
@@ -75,12 +82,13 @@ public class CostBudgetService {
         return new CostBudgetHistoryVO(changes, rows.size() > PAGE_SIZE ? rows.get(PAGE_SIZE).version() : null);
     }
 
-    // 版本校验防止并发覆盖，同一配置重复保存不改变版本。
+    // 锁定后按范围校验旧版本，全局分配新版本，重复保存相同配置保持幂等。
     @Transactional(isolation = Isolation.REPEATABLE_READ)
-    public BudgetReportVO save(String operator, CostBudgetDTO request) {
+    public BudgetReportVO save(String operator, CostBudgetDTO request, String appId) {
         mapper.lock();
+        if (appId != null) identity.requireApp(appId);
         LocalDate day = LocalDate.now(clock);
-        var policy = mapper.policy(day);
+        var policy = mapper.policy(day, appId);
         var amount = new BigDecimal(request.dailyCny());
         if (policy.dailyCny().compareTo(amount) != 0 || policy.warningPercent() != request.warningPercent()
                 || policy.enabled() != request.enabled()) {
@@ -88,49 +96,62 @@ public class CostBudgetService {
                 throw new ApiException(HttpStatus.CONFLICT, ApiErrorCodes.COST_BUDGET_CONFLICT,
                         "预算已变更，请刷新后再设置");
             }
-            policy = new CostBudgetEntity(policy.version() + 1, day, amount, request.warningPercent(),
-                    request.enabled(), operator, clock.instant());
+            policy = new CostBudgetEntity(mapper.nextVersion(), day, amount, request.warningPercent(),
+                    request.enabled(), operator, clock.instant(), appId);
             mapper.save(policy);
         }
-        return daily(day, policy, true, policy.enabled());
+        return daily(day, appId, policy, true, policy.enabled());
     }
 
-    // 手动补查历史日期时使用当日规则，全局暂停期间不新建预警。
+    // 手动补查使用所选范围的当日规则，该范围已暂停时只刷新报表。
     @Transactional(isolation = Isolation.REPEATABLE_READ)
-    public BudgetReportVO check(LocalDate date) {
+    public BudgetReportVO check(LocalDate date, String appId) {
         mapper.lock();
+        if (appId != null) identity.requireApp(appId);
         var day = checkedDate(date);
-        return daily(day, mapper.policy(day), true, mapper.policy(LocalDate.now(clock)).enabled());
+        return daily(day, appId, mapper.policy(day, appId), true, mapper.policy(LocalDate.now(clock), appId).enabled());
     }
 
-    // 定时检查近期结算和迟到的确认账单，跳过从未开启及已经暂停的预算。
+    // 每个范围独立启停，批量检查近期结算。只有共享预算检查供应商确认费用。
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public void scan() {
         mapper.lock();
         LocalDate today = LocalDate.now(clock);
-        if (!mapper.policy(today).enabled()) return;
         LocalDate start = today.minusDays(CONFIRMATION_DAYS);
-        var policies = mapper.policies(start, today);
-        Map<LocalDate, List<CostAlertThresholdEntity>> history = mapper.thresholds(start, today).stream()
-                .collect(Collectors.groupingBy(CostAlertThresholdEntity::day));
-        for (var row : costs.dailyMetrics(today.minusDays(ESTIMATE_DAYS - 1), today)) {
-            if (row.estimatedCny() == null) continue;
-            var policy = policies.stream().filter(p -> !p.effectiveDay().isAfter(row.day())).findFirst().orElseThrow();
-            evaluate(row.day(), policy, Basis.ESTIMATED, row.estimatedCny(), null,
-                    history.getOrDefault(row.day(), List.of()));
+        Map<String, List<CostBudgetEntity>> scopes = new HashMap<>();
+        for (var policy : mapper.policies(start, today)) {
+            scopes.computeIfAbsent(policy.appId(), ignored -> new ArrayList<>()).add(policy);
         }
+        scopes.values().removeIf(versions -> !versions.getFirst().enabled());
+        if (scopes.isEmpty()) return;
+        var history = mapper.thresholds(start, today).stream()
+                .collect(Collectors.groupingBy(CostAlertThresholdEntity::version));
+        boolean applications = scopes.keySet().stream().anyMatch(Objects::nonNull);
+        for (var row : costs.budgetEstimates(today.minusDays(ESTIMATE_DAYS - 1), today, applications)) {
+            var policy = effective(scopes.get(row.appId()), row.day());
+            if (policy != null) evaluate(row.day(), policy, Basis.ESTIMATED, row.amount(), null,
+                    history.getOrDefault(policy.version(), List.of()));
+        }
+        if (!scopes.containsKey(null)) return;
         for (var bill : bills.list(start, today.minusDays(1), false)) {
             if (bill.confirmedCny() == null) continue;
-            var policy = policies.stream().filter(p -> !p.effectiveDay().isAfter(bill.date())).findFirst().orElseThrow();
-            evaluate(bill.date(), policy, Basis.CONFIRMED, new BigDecimal(bill.confirmedCny()), bill.version(),
-                    history.getOrDefault(bill.date(), List.of()));
+            var policy = effective(scopes.get(null), bill.date());
+            if (policy != null) evaluate(bill.date(), policy, Basis.CONFIRMED, new BigDecimal(bill.confirmedCny()),
+                    bill.version(), history.getOrDefault(policy.version(), List.of()));
         }
     }
 
-    // 本地估算和整日确认费用分别计算使用率，不相加，也不以零代替未知金额。
-    private BudgetReportVO daily(LocalDate day, CostBudgetEntity policy, boolean notify, boolean monitoringEnabled) {
-        var metrics = costs.dailyMetrics(day, day).stream().findFirst().orElse(null);
-        var bill = bills.list(day, day, false).stream().findFirst().orElse(null);
+    // 版本按生效日倒序排列，早于首次设置的费用不追溯触发。
+    private static CostBudgetEntity effective(List<CostBudgetEntity> versions, LocalDate day) {
+        if (versions == null) return null;
+        return versions.stream().filter(p -> !p.effectiveDay().isAfter(day)).findFirst().orElse(null);
+    }
+
+    // 单应用仅计入自身估算，整日确认费用只用于共享预算，不按比例分摊。
+    private BudgetReportVO daily(LocalDate day, String appId, CostBudgetEntity policy,
+                                 boolean notify, boolean monitoringEnabled) {
+        var metrics = costs.budgetMetrics(day, appId);
+        var bill = appId == null ? bills.list(day, day, false).stream().findFirst().orElse(null) : null;
         var estimate = metrics == null ? null : metrics.estimatedCny();
         var confirmed = bill == null || bill.confirmedCny() == null ? null : new BigDecimal(bill.confirmedCny());
         Integer billVersion = bill == null ? null : bill.version();
@@ -141,7 +162,7 @@ public class CostBudgetService {
         }
         return new BudgetReportVO(day, settings(policy), usage(estimate, policy), usage(confirmed, policy),
                 metrics == null ? 0 : metrics.estimated(), metrics == null ? 0 : metrics.missing(),
-                metrics == null ? 0 : metrics.pending(), billVersion, monitoringEnabled, autoScanEnabled);
+                metrics == null ? 0 : metrics.pending(), billVersion, monitoringEnabled, autoScanEnabled, appId);
     }
 
     // 预算报表和变更记录统一输出真实版本及金额，不向运营展示内部锁行。
@@ -174,13 +195,13 @@ public class CostBudgetService {
         var level = level(amount, policy);
         if (level == null) return;
         int threshold = level == Level.LIMIT ? LIMIT_PERCENT : policy.warningPercent();
-        if (history.stream().anyMatch(row -> row.version() == policy.version()
+        if (history.stream().anyMatch(row -> row.day().equals(day) && row.version() == policy.version()
                 && row.basis() == basis && row.threshold() >= threshold)) return;
         String id = UUID.randomUUID().toString();
         mapper.alert(new CostAlertEntity(id, day, policy.version(), basis,
                 level, threshold, amount, billVersion, clock.instant()));
         if (basis == Basis.ESTIMATED) {
-            var sources = costs.alertSources(day);
+            var sources = costs.alertSources(day, policy.appId());
             if (!sources.isEmpty()) mapper.addSources(id, sources);
         }
     }

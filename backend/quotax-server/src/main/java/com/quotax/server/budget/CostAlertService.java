@@ -15,6 +15,7 @@ import com.quotax.pojo.vo.CostAlertDetailVO;
 import com.quotax.pojo.vo.CostAlertPageVO;
 import com.quotax.pojo.vo.CostAlertSourceVO;
 import com.quotax.pojo.vo.CostAlertVO;
+import com.quotax.server.identity.IdentityService;
 import com.quotax.server.providerbilling.ProviderBillService;
 import com.quotax.server.web.ApiException;
 import org.springframework.http.HttpStatus;
@@ -28,30 +29,34 @@ public class CostAlertService {
     private final CostAlertMapper mapper;
     private final ProviderBillService bills;
     private final Clock clock;
+    private final IdentityService identity;
 
-    // 注入站内通知、历史账单及业务时钟。
-    CostAlertService(CostAlertMapper mapper, ProviderBillService bills, Clock clock) {
+    // 注入通知、账单、应用校验服务及业务时钟。
+    CostAlertService(CostAlertMapper mapper, ProviderBillService bills, Clock clock, IdentityService identity) {
         this.mapper = mapper;
         this.bills = bills;
         this.clock = clock;
+        this.identity = identity;
     }
 
-    // 分别统计全局未读和待处理数量，已读仍可进入待处理列表。
+    // 列表计数按所选应用统计，单独返回团队未读数，避免局部筛选覆盖导航角标。
     @Transactional(readOnly = true)
-    public CostAlertPageVO alerts(boolean unreadOnly, boolean unresolvedOnly, int page) {
+    public CostAlertPageVO alerts(boolean unreadOnly, boolean unresolvedOnly, int page, String appId) {
         if (page < 1) {
             throw new ApiException(HttpStatus.BAD_REQUEST, ApiErrorCodes.INVALID_REQUEST, "页码无效");
         }
-        long unread = unread();
-        long unresolved = mapper.count(false, true);
-        long total = unreadOnly ? unread : unresolvedOnly ? unresolved : mapper.count(false, false);
+        if (appId != null) identity.requireApp(appId);
+        long unread = mapper.count(true, false, appId);
+        long unresolved = mapper.count(false, true, appId);
+        long total = unreadOnly ? unread : unresolvedOnly ? unresolved : mapper.count(false, false, appId);
         return new CostAlertPageVO(total, unread, unresolved, page, PAGE_SIZE,
-                mapper.alerts(unreadOnly, unresolvedOnly, PAGE_SIZE, (page - 1L) * PAGE_SIZE));
+                mapper.alerts(unreadOnly, unresolvedOnly, PAGE_SIZE, (page - 1L) * PAGE_SIZE, appId),
+                appId == null ? unread : unread());
     }
 
     // 查询运营团队共享的未读通知数。
     public long unread() {
-        return mapper.count(true, false);
+        return mapper.count(true, false, null);
     }
 
     // 查看明细不改变阅读状态，确认费用只取原账单版本，禁止分摊到应用。

@@ -8,8 +8,8 @@ import BudgetAlertDetail from './BudgetAlertDetail.vue'
 import Pager from './Pager.vue'
 import { useSelection } from './useSelection'
 
-const props = defineProps<{ refresh: number }>()
-const emit = defineEmits<{ day: [date: string] }>()
+const props = defineProps<{ refresh: number; appId: string }>()
+const emit = defineEmits<{ day: [date: string, appId: string | null] }>()
 const selection = useSelection()
 const active = ref<AlertFilter>('all')
 const selected = ref('')
@@ -21,7 +21,7 @@ const error = ref('')
 let request: AbortController | undefined
 let disposed = false
 
-// 刷新通知和导航数量，忽略切换筛选之前的回包。
+// 按预算范围刷新预警，导航始终使用团队未读数。
 async function load(page = 1) {
   if (disposed) return
   request?.abort()
@@ -30,14 +30,14 @@ async function load(page = 1) {
   error.value = ''
   loading.value = true
   try {
-    const result = await fetchAlerts(active.value, page, signal)
+    const result = await fetchAlerts(active.value, page, signal, props.appId)
     if (signal.aborted) return
     if (!result.records.length && page > 1) {
       await load(Math.max(1, Math.ceil(result.total / result.pageSize)))
       return
     }
     alerts.value = result
-    setUnreadBudgetAlerts(result.unread)
+    setUnreadBudgetAlerts(result.globalUnread)
   } catch (failure) {
     if (!signal.aborted) error.value = errorMessage(failure)
   } finally { if (!signal.aborted) loading.value = false }
@@ -62,7 +62,7 @@ async function markRead(id: string) {
   finally { pending.value = '' }
 }
 
-// 切换日期不影响全局通知列表，检查和保存后主动刷新。
+// 同一预算范围内切换日期保留筛选，检查和保存后主动刷新。
 watch(() => props.refresh, () => { if (!pending.value) void load(alerts.value?.page) }, { immediate: true })
 // 离开页面时释放请求，禁止迟到回包改动其他会话的角标。
 onBeforeUnmount(() => { disposed = true; request?.abort() })
@@ -71,7 +71,7 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 <template>
   <section aria-labelledby="alerts-title" class="alerts">
     <div class="panel-heading">
-      <h2 id="alerts-title">预警记录 <span v-if="alerts" class="muted" aria-live="polite">{{ alerts.unread }} 条未读　{{ alerts.unresolved }} 条待处理</span></h2>
+      <h2 id="alerts-title">{{ appId ? '当前应用预警' : '全部预警记录' }} <span v-if="alerts" class="muted" aria-live="polite">{{ alerts.unread }} 条未读　{{ alerts.unresolved }} 条待处理</span></h2>
       <div ref="selection" class="selection segmented" aria-label="预警筛选" role="group">
         <button :aria-pressed="active === 'all'" @click="filter('all')">全部</button>
         <button :aria-pressed="active === 'unread'" @click="filter('unread')">仅未读</button>
@@ -91,12 +91,16 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
             </tr></thead>
             <tbody>
               <tr v-for="row in alerts.records" :key="row.id">
-                <td data-label="费用日期"><button class="link-button" @click="emit('day', row.date)">{{ row.date }}</button></td>
+                <td data-label="费用日期"><button class="link-button" @click="emit('day', row.date, row.appId)">{{ row.date }}</button></td>
                 <td data-label="预警类型">
                   <span v-if="row.level === 'LIMIT'" class="badge badge-danger">预算已用尽</span>
                   <span v-else class="badge badge-warning">达到 {{ row.thresholdPercent }}%</span>
                 </td>
-                <td data-label="费用依据">{{ row.basis === 'ESTIMATED' ? '本地估算' : '账单确认 V' + row.billVersion }}</td>
+                <td data-label="费用依据">
+                  <div>{{ row.basis === 'ESTIMATED' ? '本地估算' : '账单确认 V' + row.billVersion }}
+                    <small v-if="!appId" class="muted" :title="row.appId ?? undefined">{{ row.appName || row.appId || '共享预算' }}</small>
+                  </div>
+                </td>
                 <td data-label="触发金额 / 日预算" class="num"><div>{{ yuan(row.amountCny) }}<br><span class="muted">{{ yuan(row.dailyCny) }} · V{{ row.budgetVersion }}</span></div></td>
                 <td data-label="触发时间（上海）">{{ formatShanghaiTime(row.triggeredAt) }}</td>
                 <td data-label="阅读状态" class="num">
@@ -124,6 +128,7 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 .alerts { margin-top: 1.8rem; }
 h2 span { margin-left: .45rem; font-size: .8rem; font-weight: 400; }
 td { font-size: .84rem; }
+small { display: block; font-size: .78rem; }
 .empty { border-block: 1px solid var(--line); }
 @container (min-width: 716px) {
   table { table-layout: fixed; }

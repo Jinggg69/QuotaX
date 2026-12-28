@@ -16,7 +16,7 @@ const props = defineProps<{ id: string }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const detail = ref<AlertDetail>()
 const alert = computed(() => detail.value?.alert)
-const dimensions = ['applications', 'models'] as const
+const dimensions = computed(() => alert.value?.appId ? ['models'] as const : ['applications', 'models'] as const)
 const loading = ref(false)
 const saving = ref(false)
 const note = ref('')
@@ -75,6 +75,7 @@ onBeforeUnmount(() => request.abort())
         <span v-else class="badge badge-warning">达到 {{ alert.thresholdPercent }}%</span>
       </div>
       <p class="muted meta">{{ formatShanghaiTime(alert.triggeredAt) }} 触发　
+        {{ alert.appName || alert.appId || '共享预算' }}　
         <button class="link-button" @click="historyOpen = true">预算版本 V{{ alert.budgetVersion }}</button>
       </p>
       <dl class="metric-strip">
@@ -89,10 +90,11 @@ onBeforeUnmount(() => request.abort())
           <h2>触发时的费用来源</h2>
           <button v-if="alert.billVersion" class="link-button" @click="evidence = true">查看原账单 V{{ alert.billVersion }}</button>
           <RouterLink v-else class="quota-link" target="_blank" rel="noopener"
-            :to="{ path: '/cost-analysis', query: { startDate: alert.date, endDate: alert.date } }">查看当日最新分析</RouterLink>
+            :to="{ path: '/cost-analysis', query: { startDate: alert.date, endDate: alert.date, appId: alert.appId || undefined } }">查看当日最新分析</RouterLink>
         </div>
         <p v-if="!detail.models.length && !detail.applications.length" class="muted">该预警未保存来源明细。当日最新统计可能与触发时不同。</p>
         <p v-else-if="alert.billVersion" class="muted">确认费用取自账单 V{{ alert.billVersion }}，仅按模型展示。</p>
+        <p v-else-if="alert.appId" class="muted">按该应用触发时的估算费用计算占比。点击模型名可在新标签页查看该应用当日的最新明细。</p>
         <p v-else class="muted">占比按触发总额计算，应用展示前 10 名。点击应用或模型名可在新标签页查看当日最新明细。</p>
         <template v-for="dimension in dimensions" :key="dimension">
           <table v-if="detail[dimension].length" :aria-label="dimension === 'applications' ? '应用成本排行' : '模型费用构成'">
@@ -105,7 +107,8 @@ onBeforeUnmount(() => request.abort())
               <tr v-for="source in detail[dimension]" :key="source.key ?? 'unknown'">
                 <td>
                   <RouterLink v-if="!alert.billVersion && source.key" class="quota-link" target="_blank" rel="noopener"
-                    :to="{ path: '/model-costs', query: { date: alert.date, [dimension === 'applications' ? 'appId' : 'modelName']: source.key } }">
+                    :to="{ path: '/model-costs', query: { date: alert.date, appId: dimension === 'applications' ? source.key : alert.appId || undefined,
+                      modelName: dimension === 'models' ? source.key : undefined } }">
                     <ModelName v-if="dimension === 'models'" :name="source.displayName || source.key" />
                     <template v-else>{{ source.displayName || source.key }}</template>
                   </RouterLink>
@@ -145,7 +148,8 @@ onBeforeUnmount(() => request.abort())
           </footer>
         </form>
       </section>
-      <BudgetHistory v-if="historyOpen" :through-version="alert.budgetVersion" @close="historyOpen = false" />
+      <BudgetHistory v-if="historyOpen" :app-id="alert.appId" :app-name="alert.appName || alert.appId || ''"
+        :through-version="alert.budgetVersion" @close="historyOpen = false" />
       <ProviderBillDetail v-if="evidence && alert.billVersion" :date="alert.date" :evidence-version="alert.billVersion" @close="evidence = false" />
     </template>
   </Overlay>

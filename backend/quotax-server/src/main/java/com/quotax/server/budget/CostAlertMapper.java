@@ -12,27 +12,34 @@ interface CostAlertMapper {
     String ALERT = """
             SELECT a.id, a.cost_day, a.budget_version, a.basis, a.alert_level, a.threshold_percent,
                    CAST(b.daily_cny AS CHAR), CAST(a.amount AS CHAR), a.bill_version,
-                   a.triggered_at, a.acknowledged_by, a.acknowledged_at, a.resolved_by, a.resolved_at
+                   a.triggered_at, a.acknowledged_by, a.acknowledged_at, a.resolved_by, a.resolved_at,
+                   b.app_id, src.display_name
             FROM cost_alert a JOIN cost_budget b ON a.budget_version = b.version
+            LEFT JOIN cost_alert_source src ON src.alert_id = a.id AND src.dimension = 'APPLICATION'
+                AND src.rank_no = 1 AND b.app_id IS NOT NULL
             """;
     String FILTER = """
             <where>
+                <if test="appId != null">AND b.app_id = #{appId}</if>
                 <if test="unreadOnly">AND a.acknowledged_at IS NULL</if>
                 <if test="unresolvedOnly">AND a.resolved_at IS NULL</if>
             </where>
             """;
 
-    // 查询统一筛选条件下的预警数量。
-    @Select("<script>SELECT COUNT(*) FROM cost_alert a " + FILTER + "</script>")
-    long count(@Param("unreadOnly") boolean unreadOnly, @Param("unresolvedOnly") boolean unresolvedOnly);
+    // 仅按应用筛选时关联预算表，导航未读数仍走原索引。
+    @Select("<script>SELECT COUNT(*) FROM cost_alert a "
+            + "<if test='appId != null'>JOIN cost_budget b ON a.budget_version = b.version</if> "
+            + FILTER + "</script>")
+    long count(@Param("unreadOnly") boolean unreadOnly, @Param("unresolvedOnly") boolean unresolvedOnly,
+               @Param("appId") String appId);
 
-    // 按触发时间稳定分页，处置正文只在详情接口返回。
+    // 按应用筛选并按触发时间稳定分页，处置正文只在详情接口返回。
     @Select("<script>" + ALERT + FILTER + """
             ORDER BY a.triggered_at DESC, a.id DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<CostAlertVO> alerts(@Param("unreadOnly") boolean unreadOnly, @Param("unresolvedOnly") boolean unresolvedOnly,
-                             @Param("limit") int limit, @Param("offset") long offset);
+                             @Param("limit") int limit, @Param("offset") long offset, @Param("appId") String appId);
 
     // 通过触发时记录的预算版本查询预警原始依据。
     @Select(ALERT + " WHERE a.id = #{id}")

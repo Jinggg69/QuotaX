@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class CostBudgetServiceTest {
     private final CostBudgetEntity budget = new CostBudgetEntity(1, LocalDate.of(2026, 1, 1),
-            new BigDecimal("0.00001"), 80, true, "ops", Instant.EPOCH);
+            new BigDecimal("0.00001"), 80, true, "ops", Instant.EPOCH, null);
 
     // 临界点按原金额比较，显示精度不能提前触发预警。
     @Test
