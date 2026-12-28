@@ -28,6 +28,19 @@ export interface BudgetReport {
   pendingCount: number
   billVersion: number | null
   monitoringEnabled: boolean
+  autoScanEnabled: boolean
+}
+
+export interface BudgetChange {
+  budget: NonNullable<BudgetReport['budget']>
+  previousDailyCny: string | null
+  previousWarningPercent: number | null
+  previousEnabled: boolean | null
+}
+
+export interface BudgetHistory {
+  records: BudgetChange[]
+  nextVersion: number | null
 }
 
 export interface BudgetAlert {
@@ -43,13 +56,35 @@ export interface BudgetAlert {
   triggeredAt: string
   acknowledgedBy: string | null
   acknowledgedAt: string | null
+  resolvedBy: string | null
+  resolvedAt: string | null
 }
+
+export interface AlertSource {
+  key: string | null
+  displayName: string | null
+  calls: number | null
+  amountCny: string
+  sharePercent: string
+}
+
+export interface AlertDetail {
+  alert: BudgetAlert
+  thresholdCny: string
+  overBudgetCny: string
+  resolutionNote: string | null
+  applications: AlertSource[]
+  models: AlertSource[]
+}
+
+export type AlertFilter = 'all' | 'unread' | 'unresolved'
 
 export interface AlertPage {
   page: number
   pageSize: number
   total: number
   unread: number
+  unresolved: number
   records: BudgetAlert[]
 }
 
@@ -89,10 +124,28 @@ export function saveBudget(settings: BudgetSettings) {
   return change<BudgetReport>(path, 'POST', settings)
 }
 
-// 按阅读状态分页获取共享预警记录。
-export function fetchAlerts(unreadOnly: boolean, page: number, signal: AbortSignal) {
-  const query = new URLSearchParams({ unreadOnly: String(unreadOnly), page: String(page) })
+// 按版本号向前查询，避免其他运营保存配置后翻页重复。
+export function fetchBudgetHistory(throughVersion: number | undefined, signal: AbortSignal) {
+  const query = throughVersion === undefined ? '' : '?throughVersion=' + throughVersion
+  return api<BudgetHistory>(path + '/history' + query, { signal })
+}
+
+// 分开筛选未读通知和所有待处理预警。
+export function fetchAlerts(filter: AlertFilter, page: number, signal: AbortSignal) {
+  const query = new URLSearchParams({
+    unreadOnly: String(filter === 'unread'), unresolvedOnly: String(filter === 'unresolved'), page: String(page),
+  })
   return api<AlertPage>(path + '/alerts?' + query, { signal })
+}
+
+// 查询触发时的预算、费用来源及不可覆盖的处置说明。
+export function fetchAlertDetail(id: string, signal: AbortSignal) {
+  return api<AlertDetail>(path + '/alerts/' + encodeURIComponent(id), { signal })
+}
+
+// 提交明确的处理结果，操作人由服务端从当前会话获取。
+export function resolveAlert(id: string, note: string) {
+  return change<AlertDetail>(path + '/alerts/' + encodeURIComponent(id) + '/resolve', 'POST', { note: note.trim() })
 }
 
 // 标记一条站内通知已读，不改变预算及调用状态。

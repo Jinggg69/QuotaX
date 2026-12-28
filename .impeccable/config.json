@@ -29,6 +29,15 @@
         ],
         "createdAt": "2026-12-27T07:02:06.430Z",
         "reason": "Codex review: docs/admin-visual-direction.md line 184 specifies a left rule and text for the temporary grant success status in Quota.vue, not a decorative card."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/src/SideNav.vue"
+        ],
+        "createdAt": "2026-12-27T15:03:34.833Z",
+        "reason": "Codex 复核，docs/admin-visual-direction.md 第 185 行指定当前导航使用砖红标记。SideNav.vue 的 nav::before 用于指示当前选中的路由。"
       }
     ]
   }

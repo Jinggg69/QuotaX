@@ -13,11 +13,11 @@ import ProviderBillImport from './ProviderBillImport.vue'
 import SubmitButton from './SubmitButton.vue'
 import { useSuccessFeedback } from './useSuccessFeedback'
 
-const props = defineProps<{ date: string; initial?: ProviderBill }>()
+const props = defineProps<{ date: string; initial?: ProviderBill; evidenceVersion?: number }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const bill = ref(props.initial)
 const latest = ref(props.initial?.version ?? 0)
-const historical = computed(() => bill.value?.version !== latest.value)
+const historical = computed(() => props.evidenceVersion !== undefined || bill.value?.version !== latest.value)
 const operations = { IMPORT: '导入', CORRECT: '更正', RECHECK: '重新核对' }
 const loading = ref(false)
 const error = ref('')
@@ -31,14 +31,14 @@ const saving = ref(false)
 const { succeeded, showSuccess } = useSuccessFeedback()
 const busy = computed(() => saving.value || succeeded.value)
 
-// 在首次打开、版本切换或冲突后读取证据，历史版本始终只读。
+// 预警引用始终读取触发版本，普通账单可切换历史版本。
 async function load(version?: number) {
   if (loading.value || busy.value) return
   loading.value = true
   error.value = message.value = ''
   bill.value = undefined
   try {
-    const result = await fetchBill(props.date, version)
+    const result = await fetchBill(props.date, props.evidenceVersion ?? version)
     if (version === undefined) latest.value = result.version
     bill.value = result
   } catch (failure) { error.value = errorMessage(failure) }
@@ -108,11 +108,12 @@ onMounted(() => { if (!props.initial) void load() })
 <template>
   <Overlay kind="wide" :title="date + ' 账单核对'" :locked="busy" @close="emit('close')">
     <p v-if="loading" role="status" class="muted">正在加载账单明细…</p>
-    <p v-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load()">加载当前版本</button></p>
+    <p v-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load()">{{ evidenceVersion ? '重试' : '加载当前版本' }}</button></p>
     <template v-if="bill">
       <div class="panel-heading">
         <div class="heading-inline">
-          <select :value="bill.version" aria-label="账单版本" :disabled="busy" @change="switchVersion">
+          <strong v-if="evidenceVersion">预警关联账单 V{{ evidenceVersion }}</strong>
+          <select v-else :value="bill.version" aria-label="账单版本" :disabled="busy" @change="switchVersion">
             <option v-for="n in latest" :key="n" :value="latest - n + 1">V{{ latest - n + 1 }}{{ n === 1 ? '（当前）' : '' }}</option>
           </select>
           <span class="muted">{{ bill.operatorName }} 于 {{ formatShanghaiTime(bill.createdAt) }} {{ operations[bill.operation] }}</span>
@@ -121,9 +122,9 @@ onMounted(() => { if (!props.initial) void load() })
           <button class="secondary" :disabled="busy" @click="editing = true">更正账单</button>
           <button :disabled="busy" @click="recheck"><Icon name="refresh" :size="16" />{{ saving && !reviewing ? '核对中…' : '重新核对' }}</button>
         </div>
-        <button v-else class="secondary" @click="load()">返回当前版本</button>
+        <button v-else-if="!evidenceVersion" class="secondary" @click="load()">返回当前版本</button>
       </div>
-      <p v-if="historical" class="warning">正在查看历史版本，仅供查阅。</p>
+      <p v-if="historical" class="warning">{{ evidenceVersion ? '正在查看预警触发时的账单，仅供查阅。' : '正在查看历史版本，仅供查阅。' }}</p>
       <p v-if="message" class="receipt" role="status"><Icon name="check" :size="16" />{{ message }}</p>
       <dl class="totals metric-strip">
         <div><dt>供应商费用</dt><dd>{{ yuan(bill.billedCny) }}</dd></div>

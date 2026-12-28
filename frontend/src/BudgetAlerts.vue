@@ -3,14 +3,17 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { yuan } from './analysis'
 import { errorMessage } from './api'
 import { formatShanghaiTime } from './billing'
-import { acknowledgeAlert, fetchAlerts, setUnreadBudgetAlerts, type AlertPage } from './costBudget'
+import { acknowledgeAlert, fetchAlerts, setUnreadBudgetAlerts, type AlertFilter, type AlertPage } from './costBudget'
+import BudgetAlertDetail from './BudgetAlertDetail.vue'
 import Pager from './Pager.vue'
 import { useSelection } from './useSelection'
 
 const props = defineProps<{ refresh: number }>()
 const emit = defineEmits<{ day: [date: string] }>()
 const selection = useSelection()
-const unreadOnly = ref(false)
+const active = ref<AlertFilter>('all')
+const selected = ref('')
+const empty = { all: '暂无预警记录。', unread: '所有预警均已读。', unresolved: '没有待处理的预警。' }
 const alerts = ref<AlertPage>()
 const loading = ref(false)
 const pending = ref('')
@@ -18,7 +21,7 @@ const error = ref('')
 let request: AbortController | undefined
 let disposed = false
 
-// 刷新通知和导航数量，忽略切换阅读状态之前的回包。
+// 刷新通知和导航数量，忽略切换筛选之前的回包。
 async function load(page = 1) {
   if (disposed) return
   request?.abort()
@@ -27,7 +30,7 @@ async function load(page = 1) {
   error.value = ''
   loading.value = true
   try {
-    const result = await fetchAlerts(unreadOnly.value, page, signal)
+    const result = await fetchAlerts(active.value, page, signal)
     if (signal.aborted) return
     if (!result.records.length && page > 1) {
       await load(Math.max(1, Math.ceil(result.total / result.pageSize)))
@@ -40,10 +43,10 @@ async function load(page = 1) {
   } finally { if (!signal.aborted) loading.value = false }
 }
 
-// 修改筛选时从第一页开始，不沿用另一种筛选的列表。
-function filter(unread: boolean) {
-  if (unread === unreadOnly.value) return
-  unreadOnly.value = unread
+// 修改阅读或处理状态筛选时回到第一页。
+function filter(next: AlertFilter) {
+  if (next === active.value) return
+  active.value = next
   alerts.value = undefined
   void load()
 }
@@ -68,22 +71,23 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 <template>
   <section aria-labelledby="alerts-title" class="alerts">
     <div class="panel-heading">
-      <h2 id="alerts-title">预警记录 <span v-if="alerts" class="muted">{{ alerts.unread }} 条未读</span></h2>
-      <div ref="selection" class="selection segmented" aria-label="阅读状态" role="group">
-        <button :aria-pressed="!unreadOnly" @click="filter(false)">全部</button>
-        <button :aria-pressed="unreadOnly" @click="filter(true)">仅未读</button>
+      <h2 id="alerts-title">预警记录 <span v-if="alerts" class="muted" aria-live="polite">{{ alerts.unread }} 条未读　{{ alerts.unresolved }} 条待处理</span></h2>
+      <div ref="selection" class="selection segmented" aria-label="预警筛选" role="group">
+        <button :aria-pressed="active === 'all'" @click="filter('all')">全部</button>
+        <button :aria-pressed="active === 'unread'" @click="filter('unread')">仅未读</button>
+        <button :aria-pressed="active === 'unresolved'" @click="filter('unresolved')">待处理</button>
       </div>
     </div>
     <p v-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load()">重试</button></p>
     <p v-if="!alerts && loading" class="muted" role="status">正在加载预警…</p>
     <template v-else-if="alerts">
-      <p v-if="!alerts.records.length" class="empty">{{ unreadOnly ? '所有预警均已读。' : '暂无预警记录。' }}</p>
+      <p v-if="!alerts.records.length" class="empty">{{ empty[active] }}</p>
       <template v-else>
         <div role="region" aria-label="成本预警记录" class="table-wrap" tabindex="0" :aria-busy="loading">
           <table class="records">
             <thead><tr>
               <th>费用日期</th><th>预警类型</th><th>费用依据</th><th class="num">触发金额 / 日预算</th>
-              <th>触发时间（上海）</th><th class="num">阅读状态</th>
+              <th>触发时间（上海）</th><th class="num">阅读状态</th><th class="num">处置</th>
             </tr></thead>
             <tbody>
               <tr v-for="row in alerts.records" :key="row.id">
@@ -96,17 +100,23 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
                 <td data-label="触发金额 / 日预算" class="num"><div>{{ yuan(row.amountCny) }}<br><span class="muted">{{ yuan(row.dailyCny) }} · V{{ row.budgetVersion }}</span></div></td>
                 <td data-label="触发时间（上海）">{{ formatShanghaiTime(row.triggeredAt) }}</td>
                 <td data-label="阅读状态" class="num">
-                  <div v-if="row.acknowledgedAt" class="muted">{{ row.acknowledgedBy }} 已读<br><small>{{ formatShanghaiTime(row.acknowledgedAt) }}</small></div>
+                  <span v-if="row.acknowledgedAt" class="muted">{{ row.acknowledgedBy }} 已读</span>
                   <button v-else class="quiet" :disabled="!!pending" @click="markRead(row.id)">{{ pending === row.id ? '处理中…' : '标为已读' }}</button>
+                </td>
+                <td data-label="处置" class="num">
+                  <button class="link-button" :disabled="!!pending" @click="selected = row.id">
+                    {{ row.resolvedAt ? '查看记录' : '核查处理' }}
+                  </button>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
         <Pager :total="alerts.total" :page="alerts.page" :size="alerts.pageSize" @change="load" />
-        <p class="muted field-hint">记录保留触发时的金额和预算版本。点击费用日期可查看当天最新数据。</p>
+        <p class="muted field-hint">标为已读后仍需处理。核查时可查看触发依据，点击费用日期可查看当天最新数据。</p>
       </template>
     </template>
+    <BudgetAlertDetail v-if="selected" :id="selected" @close="selected = ''" @changed="load(alerts?.page)" />
   </section>
 </template>
 
@@ -117,10 +127,13 @@ td { font-size: .84rem; }
 .empty { border-block: 1px solid var(--line); }
 @container (min-width: 716px) {
   table { table-layout: fixed; }
-  th:first-child { width: 7rem; }
-  th:nth-child(2) { width: 8rem; }
-  th:nth-child(4) { width: 22%; }
-  th:nth-child(5) { width: 21%; }
-  th:last-child { width: 8rem; }
+  th:first-child, th:nth-child(2) { width: 14%; }
+  th:nth-child(4) { width: 19%; }
+  th:nth-child(5) { width: 18%; }
+  th:nth-child(6) { width: 13%; }
+  th:last-child { width: 10%; }
+}
+@container (716px <= width < 920px) {
+  th, td { padding-inline: .35rem; }
 }
 </style>

@@ -5,6 +5,7 @@ import { errorMessage } from './api'
 import { formatShanghaiTime, shanghaiToday } from './billing'
 import { fetchBudget, progressWidth, warningAmount, type BudgetReport } from './costBudget'
 import BudgetAlerts from './BudgetAlerts.vue'
+import BudgetHistory from './BudgetHistory.vue'
 import BudgetSettings from './BudgetSettings.vue'
 import Icon from './Icon.vue'
 import ModelName from './ModelName.vue'
@@ -14,6 +15,7 @@ const today = ref(date.value)
 const report = ref<BudgetReport>()
 const policy = computed(() => report.value?.budget)
 const editing = ref(false)
+const historyOpen = ref(false)
 const loading = ref(false)
 const checking = ref(false)
 const error = ref('')
@@ -111,7 +113,10 @@ onBeforeUnmount(() => {
     <div class="panel-heading toolbar">
       <label>费用日期（上海）<input type="date" :value="date" min="1970-01-01" :max="today" :disabled="checking"
         @change="load(($event.target as HTMLInputElement).value || today)"></label>
-      <span v-if="policy" class="muted">V{{ policy.version }}　{{ policy.operatorName }} 于 {{ formatShanghaiTime(policy.updatedAt) }} 设置</span>
+      <div v-if="policy" class="ledger-actions">
+        <span>V{{ policy.version }}　{{ policy.operatorName }} 于 {{ formatShanghaiTime(policy.updatedAt) }} 设置</span>
+        <button class="link-button" @click="historyOpen = true">设置记录</button>
+      </div>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }} <button class="quiet" @click="load(date)">重试</button></p>
     <p v-if="!report && loading" class="muted" role="status">正在加载预算…</p>
@@ -132,6 +137,9 @@ onBeforeUnmount(() => {
       <p v-if="date !== today && policy?.enabled && !report.monitoringEnabled" class="warning">
         当前预警已暂停。历史费用仍按当天的预算展示，暂停期间不产生新预警。
       </p>
+      <p v-else-if="policy?.enabled && !report.autoScanEnabled" class="warning">
+        后台自动检查已关闭。保存预算时会检查今天的费用，也可点击「立即检查」核查所选日期。
+      </p>
 
       <div class="comparison">
         <article v-for="source in sources" :key="source">
@@ -143,8 +151,8 @@ onBeforeUnmount(() => {
           <div class="amount" :class="report[source].level">
             <strong>{{ yuan(report[source].amountCny) }}</strong>
             <span v-if="report[source].usedPercent !== null">
-              {{ report[source].level === 'LIMIT' ? '预算已用尽' : report[source].level === 'WARNING' ? '达到提醒线' : '已使用' }}
-              {{ report[source].usedPercent }}%
+              已使用 {{ report[source].usedPercent }}%{{ report[source].level === 'LIMIT' ? ' · 预算已用尽'
+                : report[source].level === 'WARNING' ? ' · 达到提醒线' : '' }}
             </span>
           </div>
           <div v-if="policy?.enabled" class="track" :class="[report[source].level, { unknown: report[source].amountCny === null }]" aria-hidden="true">
@@ -171,6 +179,7 @@ onBeforeUnmount(() => {
   </section>
 
   <BudgetAlerts :refresh="refresh" @day="showDay" />
+  <BudgetHistory v-if="historyOpen" @close="historyOpen = false" />
   <BudgetSettings v-if="editing && report" :current="report.budget" @close="editing = false"
     @saved="saved" @reload="editing = false; load(today)" />
 </template>
