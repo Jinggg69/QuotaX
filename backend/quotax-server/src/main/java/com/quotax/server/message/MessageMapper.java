@@ -38,6 +38,13 @@ interface MessageMapper {
             """)
     void expire(String id);
 
+    // 发布成功后等待队列消费，超时仍可重领；已开始消费的任务不会被回写。
+    @Update("""
+            UPDATE message_outbox SET status='PUBLISHED', due_at=TIMESTAMPADD(SECOND, #{lease}, CURRENT_TIMESTAMP(6))
+            WHERE id=#{claim.id} AND claim_id=#{claim.claimId} AND status='PUBLISHING'
+            """)
+    void published(@Param("claim") MessageClaimEntity claim, @Param("lease") int lease);
+
     // 消费可早于发布回执，只有持有本次凭据的一个消费者可以开始发送。
     @Update("""
             UPDATE message_outbox SET status='SENDING', due_at=TIMESTAMPADD(SECOND, #{lease}, CURRENT_TIMESTAMP(6))

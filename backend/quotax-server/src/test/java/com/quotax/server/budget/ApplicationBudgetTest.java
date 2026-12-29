@@ -32,7 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "quotax.operator.username=operator", "quotax.operator.password=test-only", "quotax.provider.type=mock",
         "quotax.rate-limit.enabled=false", "quotax.recovery.enabled=false", "quotax.cost-budget.scan-enabled=false",
         "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false", "quotax.messages.enabled=true",
-        "quotax.messages.webhook-url=http://127.0.0.1:1", "quotax.messages.webhook-token="
+        "quotax.messages.webhook-url=http://127.0.0.1:1", "quotax.messages.webhook-token=", "quotax.messages.transport=local"
 })
 @Transactional
 @DirtiesContext

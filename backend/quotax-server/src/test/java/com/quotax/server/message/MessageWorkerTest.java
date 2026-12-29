@@ -42,7 +42,7 @@ class MessageWorkerTest {
         var mockConsumer = mock(MessageConsumer.class);
         when(queue.claim()).thenThrow(new IllegalStateException())
                 .thenReturn(new MessageClaimEntity("id", "claim", 1)).thenReturn(null);
-        var worker = new MessageWorker(queue, mockConsumer);
+        var worker = new MessageWorker(queue, new MessageTransportConfig().localTransport(mockConsumer));
         try {
             worker.start();
             verify(mockConsumer, timeout(6000)).consume("id", "claim");

@@ -2,6 +2,7 @@ package com.quotax.server.message;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,6 +28,7 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 
 @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
 @SpringBootTest(properties = {
@@ -34,7 +36,7 @@ import static org.assertj.core.api.Assertions.*;
         "quotax.operator.username=operator", "quotax.operator.password=test-only", "quotax.provider.type=mock",
         "quotax.rate-limit.enabled=false", "quotax.recovery.enabled=false", "quotax.cost-budget.scan-enabled=false",
         "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false",
-        "quotax.messages.enabled=true", "quotax.messages.webhook-token=test-only"
+        "quotax.messages.enabled=true", "quotax.messages.transport=local", "quotax.messages.webhook-token=test-only"
 })
 class MessageDeliveryTest {
     private static final String DB = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
@@ -48,6 +50,8 @@ class MessageDeliveryTest {
     @Autowired MessageConsumer consumer;
     @Autowired MessageMapper mapper;
     @Autowired MessageQueue queue;
+    @Autowired MessageTransport transport;
+    @Autowired ObjectMapper json;
     @MockitoBean MessageWorker worker;
 
     // 独立数据库和回环接收端模拟可控的外部响应，测试不会向真实渠道发送通知。
@@ -125,6 +129,7 @@ class MessageDeliveryTest {
             one.get();
             two.get();
             consumer.consume(id, claim.claimId());
+            mapper.published(claim, MessageConstants.LEASE_SECONDS);
             queue.fail(claim, Status.PUBLISHING, "PUBLISH_ERROR");
         }
         assertThat(status()).isEqualTo("SENT");
@@ -137,11 +142,43 @@ class MessageDeliveryTest {
         assertThat(queue.claim()).isNull();
     }
 
+    // 发布回执先到时保留消费资格，超时重发后旧消息失效。
+    @Test
+    void publishReceiptAndLateConsumer() {
+        var old = queue.claim();
+        mapper.published(old, MessageConstants.LEASE_SECONDS);
+        assertThat(status()).isEqualTo("PUBLISHED");
+        advance();
+        var next = queue.claim();
+        consumer.consume(id, old.claimId());
+        assertThat(requests).isEmpty();
+        mapper.published(next, MessageConstants.LEASE_SECONDS);
+        consumer.consume(id, next.claimId());
+        assertThat(status()).isEqualTo("SENT");
+        assertThat(requests).hasSize(1);
+    }
+
+    // 使用独立的本机 RocketMQ 代理验证实际发布、订阅、去重及 Webhook 回执。
+    @Test
+    @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_ROCKETMQ_PORT", matches = "[0-9]+")
+    void rocketDelivery() throws Exception {
+        var endpoint = "127.0.0.1:" + Integer.parseInt(System.getenv("QUOTAX_TEST_ROCKETMQ_PORT"));
+        try (var rocket = new MessageTransportConfig().rocketTransport(consumer, mapper, queue, json, endpoint,
+                "QuotaXTest", "QuotaXTestGroup", false, "", "")) {
+            assertThat(rocket.ready()).isTrue();
+            var claim = queue.claim();
+            rocket.publish(claim);
+            rocket.publish(claim);
+            await().atMost(Duration.ofSeconds(30)).until(() -> "SENT".equals(status()));
+            assertThat(requests).singleElement().satisfies(body -> assertThat(body.get("id").asText()).isEqualTo(id));
+        }
+    }
+
     // 重定向不跟随，失败按退避时间重试，成功后清空错误并沿用预警编号。
     @Test
     void retryAfterRejection() {
         response = 302;
-        var dispatcher = new MessageWorker(queue, consumer);
+        var dispatcher = new MessageWorker(queue, transport);
         dispatcher.dispatch();
         assertThat(requests).hasSize(1);
         assertThat(status()).isEqualTo("PENDING");

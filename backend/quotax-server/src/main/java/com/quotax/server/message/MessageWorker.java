@@ -19,12 +19,12 @@ class MessageWorker {
     private final ScheduledExecutorService worker =
             Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("message-worker").daemon().factory());
     private final MessageQueue queue;
-    private final MessageConsumer consumer;
+    private final MessageTransport transport;
 
-    // 每个实例独立领取消息，不占用预算检查和账务恢复的调度线程。
-    MessageWorker(MessageQueue queue, MessageConsumer consumer) {
+    // 每个实例独立领取消息，按配置选择本地或队列传输。
+    MessageWorker(MessageQueue queue, MessageTransport transport) {
         this.queue = queue;
-        this.consumer = consumer;
+        this.transport = transport;
     }
 
     // 启动后持续检查积压消息，批次间留出数据库空闲时间。
@@ -33,13 +33,14 @@ class MessageWorker {
         worker.scheduleWithFixedDelay(this::dispatch, 0, 2, TimeUnit.SECONDS);
     }
 
-    // 逐条领取后立即派发，避免排在批尾的消息提前超时。
+    // 传输通道就绪后逐条领取并派发，避免排在批尾的任务提前超时。
     void dispatch() {
         try {
+            if (!transport.ready()) return;
             for (int i = 0; i < MessageConstants.BATCH_SIZE && !Thread.currentThread().isInterrupted(); i++) {
                 var claim = queue.claim();
                 if (claim == null) return;
-                consumer.consume(claim.id(), claim.claimId());
+                transport.publish(claim);
             }
         } catch (RuntimeException e) {
             log.warn("Message dispatch interrupted error={}", e.getClass().getSimpleName());

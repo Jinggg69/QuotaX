@@ -35,8 +35,16 @@ mybatis-plus:
 quotax:
   messages:
     enabled: ${QUOTAX_MESSAGES_ENABLED:false}
+    transport: ${QUOTAX_MESSAGES_TRANSPORT:local}
     webhook-url: ${QUOTAX_MESSAGES_WEBHOOK_URL:}
     webhook-token: ${QUOTAX_MESSAGES_WEBHOOK_TOKEN:}
+    rocketmq:
+      endpoints: ${QUOTAX_ROCKETMQ_ENDPOINTS:}
+      topic: ${QUOTAX_ROCKETMQ_TOPIC:QuotaXNotifications}
+      group: ${QUOTAX_ROCKETMQ_GROUP:QuotaXWebhook}
+      ssl: ${QUOTAX_ROCKETMQ_SSL:true}
+      access-key: ${QUOTAX_ROCKETMQ_ACCESS_KEY:}
+      secret-key: ${QUOTAX_ROCKETMQ_SECRET_KEY:}
   cost-budget:
     scan-enabled: ${QUOTAX_COST_BUDGET_SCAN_ENABLED:true}
     fixed-delay-ms: ${QUOTAX_COST_BUDGET_DELAY_MS:60000}

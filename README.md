@@ -136,6 +136,7 @@ QuotaX 是面向内部 AI API 的额度管理、用量计费与对账平台。�
 | 后端               | Java 21、Spring Boot 3.5、Spring Security、Maven 多模块 |
 | 数据库             | MySQL 8.4、MyBatis-Plus、Flyway                         |
 | 分布式限流         | Redis 7.4、Spring Data Redis、Lua                      |
+| 异步通知           | MySQL 事务消息表、本地线程或 Apache RocketMQ 5.x       |
 | 前端               | Vue 3、Vue Router 4、TypeScript 5、Vite 8               |
 | 接口文档与健康检查 | Springdoc OpenAPI、Swagger UI、Spring Boot Actuator     |
 | 容器与代理         | Docker Compose、Nginx                                   |
@@ -220,6 +221,7 @@ Flyway V12 新增事务消息表。默认只产生站内预警。配置以下环
 | 环境变量 | 用途 |
 | --- | --- |
 | `QUOTAX_MESSAGES_ENABLED` | 设为 `true` 开启入队和后台投递，默认 `false` |
+| `QUOTAX_MESSAGES_TRANSPORT` | 默认 `local`，由本地后台线程投递。设为 `rocketmq` 时通过队列发布和消费 |
 | `QUOTAX_MESSAGES_WEBHOOK_URL` | 开启时必填。HTTPS 接收地址，本机测试允许 `http://127.0.0.1:端口/路径` |
 | `QUOTAX_MESSAGES_WEBHOOK_TOKEN` | 可选。设置后以 `Authorization: Bearer <令牌>` 发送，请通过部署环境注入 |
 
@@ -245,6 +247,16 @@ Flyway V12 新增事务消息表。默认只产生站内预警。配置以下环
 - `appId` 为空表示共享预算，`basis` 区分本地估算 `ESTIMATED` 和供应商确认 `CONFIRMED`。金额使用十进制字符串。通知只包含触发时的依据，不改变预警的已读、处置状态或内部扣点。
 - 接收端须按 HTTP 头 `Idempotency-Key` 去重，它与预警 `id` 一致。进程退出或回执丢失时可能重复请求。失败后依次等待 10 秒、1 分钟、5 分钟、15 分钟，每轮共 5 次机会。中途退出的任务在 60 秒后可重新领取，耗尽次数标为 `FAILED`。
 - 关闭开关后不再创建或派发消息，已入队记录保留。重新开启后会使用当前接收地址处理积压，切换接收方前请确认其有权接收这些数据。
+
+#### RocketMQ 投递
+
+1. 按 [Apache RocketMQ Java 客户端说明](https://rocketmq.apache.org/zh/docs/sdk/02java/) 准备启用 gRPC Proxy 的 RocketMQ 5.x 集群，创建专用普通消息主题和消费组。默认名称为 `QuotaXNotifications` 和 `QuotaXWebhook`，可通过 `QUOTAX_ROCKETMQ_TOPIC`、`QUOTAX_ROCKETMQ_GROUP` 修改。不同环境使用独立主题和消费组，同一组的实例须共用业务库和接收端。
+2. 在开启异步通知并配置 Webhook 的基础上设置 `QUOTAX_MESSAGES_TRANSPORT=rocketmq` 和 `QUOTAX_ROCKETMQ_ENDPOINTS=代理主机:端口`。使用 gRPC 代理端口，勿填 NameServer 地址。Compose 仅传入连接配置，集群单独部署。
+3. 默认启用 TLS。本地明文代理可设置 `QUOTAX_ROCKETMQ_SSL=false`。如需鉴权，成对注入 `QUOTAX_ROCKETMQ_ACCESS_KEY` 和 `QUOTAX_ROCKETMQ_SECRET_KEY`。
+
+后台线程先订阅再发布。初始连接失败时每 30 秒重连，待发任务保留。队列只传预警编号和本次领取凭据，消费端按凭据原子领取并读取本地快照。发布成功仅表示队列已接收，收到 Webhook 的 HTTP 2xx 才记为已送达。发布超时、消费超时或缺少回执均可用原预警编号重投。数据库异常由队列重投，接收端失败由消息表统一安排重试。
+
+联调测试需同时配置下方 MySQL 测试变量。在独立本地明文代理上预建普通主题 `QuotaXTest` 和消费组 `QuotaXTestGroup`，设置 `QUOTAX_TEST_ROCKETMQ_PORT` 为 gRPC 端口，在 `backend` 运行 `.\mvnw.cmd test "-Dtest=MessageDeliveryTest" "-Dsurefire.failIfNoSpecifiedTests=false"`。该用例向测试主题重复发布同一事件，Webhook 只连接随机本机端口。
 
 ### AI 模型成本管理
 
