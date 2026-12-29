@@ -213,6 +213,39 @@ Flyway V10 增加预警核查和处置记录。预警由运营团队共享，导
 | `POST /admin/v1/cost-budget/alerts/{id}/ack` | 标为已读，保留首次阅读人和时间 |
 | `POST /admin/v1/cost-budget/alerts/{id}/resolve` | 提交 `{"note":"已核实日报任务的集中调用"}`。同一人重复提交相同说明返回已有结果，其他提交返回 409，不覆盖处置记录 |
 
+### 异步预警通知
+
+Flyway V12 新增事务消息表。默认只产生站内预警。配置以下环境变量并重启后，新产生的共享预算和应用预算预警会异步发送给一个通用 JSON Webhook。历史预警不补发。请先在测试环境验证接收端的鉴权及去重逻辑。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `QUOTAX_MESSAGES_ENABLED` | 设为 `true` 开启入队和后台投递，默认 `false` |
+| `QUOTAX_MESSAGES_WEBHOOK_URL` | 开启时必填。HTTPS 接收地址，本机测试允许 `http://127.0.0.1:端口/路径` |
+| `QUOTAX_MESSAGES_WEBHOOK_TOKEN` | 可选。设置后以 `Authorization: Bearer <令牌>` 发送，请通过部署环境注入 |
+
+每条预警与消息在一个事务中写入。后台线程每批最多领取 20 条，批次间隔 2 秒。逐条提交领取事务后再发送 HTTP POST，超时 5 秒，不跟随跳转。接收端应在持久化后返回 HTTP 2xx，其他响应视为失败。请求示例为
+
+```json
+{
+  "id": "c7387adb-38b9-4b8f-b8a9-2ee7aed51c78",
+  "event": "COST_ALERT",
+  "date": "2026-12-26",
+  "appId": null,
+  "budgetVersion": 1,
+  "basis": "ESTIMATED",
+  "level": "WARNING",
+  "thresholdPercent": 80,
+  "dailyCny": "10.000000000000",
+  "amountCny": "8.000000000000",
+  "billVersion": null,
+  "triggeredAt": "2026-12-26T01:00:00Z"
+}
+```
+
+- `appId` 为空表示共享预算，`basis` 区分本地估算 `ESTIMATED` 和供应商确认 `CONFIRMED`。金额使用十进制字符串。通知只包含触发时的依据，不改变预警的已读、处置状态或内部扣点。
+- 接收端须按 HTTP 头 `Idempotency-Key` 去重，它与预警 `id` 一致。进程退出或回执丢失时可能重复请求。失败后依次等待 10 秒、1 分钟、5 分钟、15 分钟，每轮共 5 次机会。中途退出的任务在 60 秒后可重新领取，耗尽次数标为 `FAILED`。
+- 关闭开关后不再创建或派发消息，已入队记录保留。重新开启后会使用当前接收地址处理积压，切换接收方前请确认其有权接收这些数据。
+
 ### AI 模型成本管理
 
 启动新版后端会自动执行 Flyway V7。运营登录后打开「模型成本」，按上海调用发起日、应用和请求模型查询 DeepSeek 的估算费用。点击明细金额可以查看计价时间、版本、来源和三项单价。「用量与流水 → 调用用量」也显示缓存用量和单笔估算。

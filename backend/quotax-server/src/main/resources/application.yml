@@ -33,6 +33,10 @@ mybatis-plus:
   global-config:
     banner: false
 quotax:
+  messages:
+    enabled: ${QUOTAX_MESSAGES_ENABLED:false}
+    webhook-url: ${QUOTAX_MESSAGES_WEBHOOK_URL:}
+    webhook-token: ${QUOTAX_MESSAGES_WEBHOOK_TOKEN:}
   cost-budget:
     scan-enabled: ${QUOTAX_COST_BUDGET_SCAN_ENABLED:true}
     fixed-delay-ms: ${QUOTAX_COST_BUDGET_DELAY_MS:60000}

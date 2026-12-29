@@ -1,6 +1,15 @@
 package com.quotax.common;
 
+import java.time.Duration;
+import java.util.List;
+
 public final class MessageConstants {
+    public static final List<Integer> RETRY_SECONDS = List.of(10, 60, 300, 900);
+    public static final int MAX_ATTEMPTS = RETRY_SECONDS.size() + 1;
+    public static final int LEASE_SECONDS = 60;
+    public static final int BATCH_SIZE = 20;
+    public static final Duration WEBHOOK_TIMEOUT = Duration.ofSeconds(5);
+
     public enum Event { COST_ALERT }
     public enum Status { PENDING, PUBLISHING, PUBLISHED, SENDING, SENT, FAILED }
 
