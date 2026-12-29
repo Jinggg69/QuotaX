@@ -360,6 +360,13 @@ class CostBudgetAcceptanceTest {
             verifyHistory();
             verifyApplicationScope();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_outbox", Integer.class)).isZero();
+            jdbc.update("""
+                    INSERT INTO message_outbox(id,event_type,status,due_at) VALUES (?,'COST_ALERT','FAILED',NULL)
+                    """, warning.id());
+            mvc.perform(get("/admin/v1/messages").session(session)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.failed").value(1));
+            submit("/admin/v1/messages/" + warning.id() + "/retry", "{\"retryCount\":0}")
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MESSAGES_DISABLED"));
             assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);
         } finally {
             assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DB);

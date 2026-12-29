@@ -248,6 +248,17 @@ Flyway V12 新增事务消息表。默认只产生站内预警。配置以下环
 - 接收端须按 HTTP 头 `Idempotency-Key` 去重，它与预警 `id` 一致。进程退出或回执丢失时可能重复请求。失败后依次等待 10 秒、1 分钟、5 分钟、15 分钟，每轮共 5 次机会。中途退出的任务在 60 秒后可重新领取，耗尽次数标为 `FAILED`。
 - 关闭开关后不再创建或派发消息，已入队记录保留。重新开启后会使用当前接收地址处理积压，切换接收方前请确认其有权接收这些数据。
 
+#### 投递记录与重试接口
+
+使用运营会话访问，POST 需要 CSRF 令牌。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /admin/v1/messages` | 可选 `page`（从 1 开始，每页 20 条）、`appId`、`status`。未指定应用时返回全团队。按入队时间倒序，`failed` 始终是所选范围的失败总数 |
+| `POST /admin/v1/messages/{id}/retry` | 请求体传当前行的 `{"retryCount":0}`，仅允许重试当前轮次的失败消息。返回 204 表示已重新排队。关闭外发、状态或轮次变化时返回 409 |
+
+`PENDING` 为待投递或等待重试，`PUBLISHING` 为已领取，`PUBLISHED` 为已发布待消费，`SENDING` 为正在请求 Webhook，`SENT` 为接收端已确认，`FAILED` 为自动尝试已耗尽。人工重试沿用原消息编号，重置本轮尝试次数，保留最近一次错误直至送达，记录操作人、时间和累计人工重试次数。遇到超时请先按消息编号核实接收端记录。
+
 #### RocketMQ 投递
 
 1. 按 [Apache RocketMQ Java 客户端说明](https://rocketmq.apache.org/zh/docs/sdk/02java/) 准备启用 gRPC Proxy 的 RocketMQ 5.x 集群，创建专用普通消息主题和消费组。默认名称为 `QuotaXNotifications` 和 `QuotaXWebhook`，可通过 `QUOTAX_ROCKETMQ_TOPIC`、`QUOTAX_ROCKETMQ_GROUP` 修改。不同环境使用独立主题和消费组，同一组的实例须共用业务库和接收端。

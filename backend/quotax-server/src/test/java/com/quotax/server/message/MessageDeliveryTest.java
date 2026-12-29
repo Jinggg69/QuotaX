@@ -19,18 +19,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
+@AutoConfigureMockMvc
 @SpringBootTest(properties = {
         "spring.datasource.username=quotax_test", "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
         "quotax.operator.username=operator", "quotax.operator.password=test-only", "quotax.provider.type=mock",
@@ -40,6 +47,7 @@ import static org.awaitility.Awaitility.await;
 })
 class MessageDeliveryTest {
     private static final String DB = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
+    private static final String API = "/admin/v1/messages";
     private static final List<JsonNode> requests = new CopyOnWriteArrayList<>();
     private static HttpServer receiver;
     private static volatile int response;
@@ -50,9 +58,12 @@ class MessageDeliveryTest {
     @Autowired MessageConsumer consumer;
     @Autowired MessageMapper mapper;
     @Autowired MessageQueue queue;
+    @Autowired MessageAdminService admin;
     @Autowired MessageTransport transport;
     @Autowired ObjectMapper json;
+    @Autowired MockMvc mvc;
     @MockitoBean MessageWorker worker;
+    private final MockHttpSession session = new MockHttpSession();
 
     // 独立数据库和回环接收端模拟可控的外部响应，测试不会向真实渠道发送通知。
     @DynamicPropertySource
@@ -109,8 +120,96 @@ class MessageDeliveryTest {
     }
 
     // 读取单条消息的持久化状态。
-    private String status() {
+    private String deliveryStatus() {
         return jdbc.queryForObject("SELECT status FROM message_outbox WHERE id=?", String.class, id);
+    }
+
+    // 使用管理台真实会话和 CSRF 校验登录或发起重试。
+    private ResultActions submit(String path, String body) throws Exception {
+        var csrf = json.readTree(mvc.perform(get("/admin/v1/session/csrf").session(session))
+                .andReturn().getResponse().getContentAsByteArray());
+        var request = post(path).session(session).header(csrf.get("headerName").asText(), csrf.get("token").asText());
+        if (body == null) request.param("username", "operator").param("password", "test-only");
+        else request.contentType("application/json").content(body);
+        return mvc.perform(request);
+    }
+
+    // 校验运营权限、筛选、分页及敏感数据隔离，只有当前失败轮次可重试。
+    @Test
+    void operatorRetry() throws Exception {
+        var path = API + "/" + id + "/retry";
+        String body = "{\"retryCount\":0}";
+        mvc.perform(get(API)).andExpect(status().isUnauthorized());
+        submit("/admin/v1/session/login", null).andExpect(status().isNoContent());
+        mvc.perform(post(path).session(session)).andExpect(status().isForbidden());
+        mvc.perform(get(API + "?page=0").session(session)).andExpect(status().isBadRequest());
+        mvc.perform(get(API + "?status=INVALID").session(session)).andExpect(status().isBadRequest());
+        mvc.perform(get(API + "?appId=unknown").session(session)).andExpect(status().isNotFound());
+        submit(API + "/" + UUID.randomUUID() + "/retry", body).andExpect(status().isNotFound());
+        submit(path, body).andExpect(status().isConflict());
+        for (String invalid : List.of("{}", "{\"retryCount\":-1}", "{\"retryCount\":0.5}", "{\"retryCount\":\"0\"}")) {
+            submit(path, invalid).andExpect(status().isBadRequest());
+        }
+        var claim = queue.claim();
+        var result = mvc.perform(get(API).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.transport").value("local"))
+                .andExpect(jsonPath("$.records[0].id").value(id))
+                .andExpect(jsonPath("$.records[0].status").value("PUBLISHING"))
+                .andExpect(jsonPath("$.records[0].nextAttemptAt").doesNotExist()).andReturn();
+        assertThat(result.getResponse().getContentAsString())
+                .doesNotContain(claim.claimId(), "test-only", "private-operator", "127.0.0.1");
+        jdbc.update("""
+                UPDATE message_outbox SET status='FAILED',attempts=5,claim_id=NULL,due_at=NULL,last_error='HTTP_503'
+                """);
+        mvc.perform(get(API + "?status=FAILED").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.failed").value(1)).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.records[0].lastError").value("HTTP_503"));
+        mvc.perform(get(API + "?status=SENT").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.failed").value(1)).andExpect(jsonPath("$.total").value(0));
+        var alert = jdbc.queryForMap("SELECT * FROM cost_alert");
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var one = pool.submit(() -> submit(path, body).andReturn().getResponse().getStatus());
+            var two = pool.submit(() -> submit(path, body).andReturn().getResponse().getStatus());
+            assertThat(List.of(one.get(), two.get())).containsExactlyInAnyOrder(204, 409);
+        }
+        mvc.perform(get(API).session(session)).andExpect(jsonPath("$.records[0].attempts").value(0))
+                .andExpect(jsonPath("$.records[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.records[0].nextAttemptAt").isNotEmpty())
+                .andExpect(jsonPath("$.records[0].retriedBy").value("operator"))
+                .andExpect(jsonPath("$.records[0].retriedAt").isNotEmpty())
+                .andExpect(jsonPath("$.records[0].retryCount").value(1));
+        jdbc.update("UPDATE message_outbox SET status='FAILED', attempts=5, due_at=NULL");
+        submit(path, body).andExpect(status().isConflict());
+        submit(path, "{\"retryCount\":1}").andExpect(status().isNoContent());
+        assertThat(requests).isEmpty();
+        new MessageWorker(queue, transport).dispatch();
+        assertThat(requests).hasSize(1);
+        assertThat(deliveryStatus()).isEqualTo("SENT");
+        submit(path, "{\"retryCount\":2}").andExpect(status().isConflict());
+        assertThat(jdbc.queryForMap("SELECT * FROM cost_alert")).isEqualTo(alert);
+    }
+
+    // 预算版本决定所属应用，分页查询不会混入共享预算或重复展示同一消息。
+    @Test
+    void applicationFilter() {
+        String app = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO application(id, name) VALUES (?,?)", app, app);
+        jdbc.update("INSERT INTO cost_budget VALUES (2,'2026-12-01',10,80,true,'ops',NOW(),?)", app);
+        for (int i = 0; i < 21; i++) {
+            String alert = UUID.randomUUID().toString();
+            jdbc.update("""
+                    INSERT INTO cost_alert (id,cost_day,budget_version,basis,alert_level,threshold_percent,amount,triggered_at)
+                    VALUES (?,TIMESTAMPADD(DAY,?,'2026-12-01'),2,'ESTIMATED','LIMIT',100,12,NOW())
+                    """, alert, i);
+            transactions.executeWithoutResult(tx -> outbox.enqueue(Event.COST_ALERT, alert));
+        }
+        assertThat(admin.list(null, null, 1).total()).isEqualTo(22);
+        var page = admin.list(Status.PENDING, app, 1);
+        assertThat(page.total()).isEqualTo(21);
+        assertThat(page.records()).hasSize(20).allMatch(m -> app.equals(m.appId()));
+        var last = admin.list(Status.PENDING, app, 2);
+        assertThat(last.records()).hasSize(1);
+        assertThat(page.records()).doesNotContain(last.records().getFirst());
     }
 
     // 多个实例争抢同一条消息，重复消费与旧回执均不能再次发送或回退状态。
@@ -132,7 +231,7 @@ class MessageDeliveryTest {
             mapper.published(claim, MessageConstants.LEASE_SECONDS);
             queue.fail(claim, Status.PUBLISHING, "PUBLISH_ERROR");
         }
-        assertThat(status()).isEqualTo("SENT");
+        assertThat(deliveryStatus()).isEqualTo("SENT");
         assertThat(requests).singleElement().satisfies(body -> {
             assertThat(body.path("id").asText()).isEqualTo(id);
             assertThat(body.path("event").asText()).isEqualTo("COST_ALERT");
@@ -147,14 +246,14 @@ class MessageDeliveryTest {
     void publishReceiptAndLateConsumer() {
         var old = queue.claim();
         mapper.published(old, MessageConstants.LEASE_SECONDS);
-        assertThat(status()).isEqualTo("PUBLISHED");
+        assertThat(deliveryStatus()).isEqualTo("PUBLISHED");
         advance();
         var next = queue.claim();
         consumer.consume(id, old.claimId());
         assertThat(requests).isEmpty();
         mapper.published(next, MessageConstants.LEASE_SECONDS);
         consumer.consume(id, next.claimId());
-        assertThat(status()).isEqualTo("SENT");
+        assertThat(deliveryStatus()).isEqualTo("SENT");
         assertThat(requests).hasSize(1);
     }
 
@@ -169,7 +268,7 @@ class MessageDeliveryTest {
             var claim = queue.claim();
             rocket.publish(claim);
             rocket.publish(claim);
-            await().atMost(Duration.ofSeconds(30)).until(() -> "SENT".equals(status()));
+            await().atMost(Duration.ofSeconds(30)).until(() -> "SENT".equals(deliveryStatus()));
             assertThat(requests).singleElement().satisfies(body -> assertThat(body.get("id").asText()).isEqualTo(id));
         }
     }
@@ -181,13 +280,13 @@ class MessageDeliveryTest {
         var dispatcher = new MessageWorker(queue, transport);
         dispatcher.dispatch();
         assertThat(requests).hasSize(1);
-        assertThat(status()).isEqualTo("PENDING");
+        assertThat(deliveryStatus()).isEqualTo("PENDING");
         assertThat(jdbc.queryForObject("SELECT last_error FROM message_outbox", String.class)).isEqualTo("HTTP_302");
         assertThat(queue.claim()).isNull();
         advance();
         response = 200;
         dispatcher.dispatch();
-        assertThat(status()).isEqualTo("SENT");
+        assertThat(deliveryStatus()).isEqualTo("SENT");
         assertThat(requests).hasSize(2).allMatch(body -> id.equals(body.get("id").asText()));
         assertThat(jdbc.queryForObject("SELECT last_error FROM message_outbox", String.class)).isNull();
     }
@@ -202,7 +301,7 @@ class MessageDeliveryTest {
             assertThat(claim.attempts()).isEqualTo(i);
             consumer.consume(id, claim.claimId());
         }
-        assertThat(status()).isEqualTo("FAILED");
+        assertThat(deliveryStatus()).isEqualTo("FAILED");
         assertThat(queue.claim()).isNull();
         assertThat(requests).hasSize(MessageConstants.MAX_ATTEMPTS);
     }
@@ -219,13 +318,13 @@ class MessageDeliveryTest {
         advance();
         var replacement = queue.claim();
         mapper.sent(current);
-        assertThat(status()).isEqualTo("PUBLISHING");
+        assertThat(deliveryStatus()).isEqualTo("PUBLISHING");
         assertThat(replacement.claimId()).isNotEqualTo(current.claimId());
         for (int i = replacement.attempts(); i <= MessageConstants.MAX_ATTEMPTS; i++) {
             advance();
             queue.claim();
         }
-        assertThat(status()).isEqualTo("FAILED");
+        assertThat(deliveryStatus()).isEqualTo("FAILED");
         assertThat(jdbc.queryForObject("SELECT last_error FROM message_outbox", String.class)).isEqualTo("LEASE_EXPIRED");
         assertThat(requests).isEmpty();
     }

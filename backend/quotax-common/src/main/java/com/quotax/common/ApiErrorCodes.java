@@ -1,6 +1,9 @@
 package com.quotax.common;
 
 public final class ApiErrorCodes {
+    public static final String MESSAGE_NOT_FOUND = "MESSAGE_NOT_FOUND";
+    public static final String MESSAGE_RETRY_CONFLICT = "MESSAGE_RETRY_CONFLICT";
+    public static final String MESSAGES_DISABLED = "MESSAGES_DISABLED";
     public static final String COST_BUDGET_CONFLICT = "COST_BUDGET_CONFLICT";
     public static final String COST_ALERT_NOT_FOUND = "COST_ALERT_NOT_FOUND";
     public static final String COST_ALERT_ALREADY_RESOLVED = "COST_ALERT_ALREADY_RESOLVED";

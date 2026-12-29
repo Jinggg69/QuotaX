@@ -4,6 +4,9 @@ import java.time.Duration;
 import java.util.List;
 
 public final class MessageConstants {
+    public static final String PATH = "/messages";
+    public static final String RETRY = "/{id}/retry";
+    public static final int PAGE_SIZE = 20;
     public static final List<Integer> RETRY_SECONDS = List.of(10, 60, 300, 900);
     public static final int MAX_ATTEMPTS = RETRY_SECONDS.size() + 1;
     public static final int LEASE_SECONDS = 60;
