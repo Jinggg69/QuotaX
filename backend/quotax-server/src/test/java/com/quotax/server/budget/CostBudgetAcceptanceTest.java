@@ -365,6 +365,9 @@ class CostBudgetAcceptanceTest {
                     """, warning.id());
             mvc.perform(get("/admin/v1/messages").session(session)).andExpect(status().isOk())
                     .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.failed").value(1));
+            mvc.perform(get("/admin/v1/messages/monitor").session(session)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.transport").doesNotExist())
+                    .andExpect(jsonPath("$.failures[0].code").value("UNKNOWN"));
             submit("/admin/v1/messages/" + warning.id() + "/retry", "{\"retryCount\":0}")
                     .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MESSAGES_DISABLED"));
             assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);

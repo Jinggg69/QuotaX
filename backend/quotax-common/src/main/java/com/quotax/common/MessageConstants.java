@@ -5,7 +5,12 @@ import java.util.List;
 
 public final class MessageConstants {
     public static final String PATH = "/messages";
+    public static final String MONITOR = "/monitor";
+    public static final String FAILED_COUNT = "/failed-count";
     public static final String RETRY = "/{id}/retry";
+    public static final int WEEK_DAYS = 7;
+    public static final int MONTH_DAYS = 30;
+    public static final int PENDING_GRACE_SECONDS = 60;
     public static final int PAGE_SIZE = 20;
     public static final List<Integer> RETRY_SECONDS = List.of(10, 60, 300, 900);
     public static final int MAX_ATTEMPTS = RETRY_SECONDS.size() + 1;

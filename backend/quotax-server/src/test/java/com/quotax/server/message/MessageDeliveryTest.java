@@ -13,6 +13,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quotax.common.MessageConstants;
 import com.quotax.common.MessageConstants.Event;
 import com.quotax.common.MessageConstants.Status;
+import com.quotax.pojo.vo.MessageDayVO;
+import com.quotax.pojo.vo.MessageFailureVO;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -189,7 +191,81 @@ class MessageDeliveryTest {
         assertThat(jdbc.queryForMap("SELECT * FROM cost_alert")).isEqualTo(alert);
     }
 
-    // 预算版本决定所属应用，分页查询不会混入共享预算或重复展示同一消息。
+    // 验证监控权限、空日期、失败归类和重试后原入队日的状态变化。
+    @Test
+    void monitor() throws Exception {
+        var path = API + "/monitor";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(API + "/failed-count")).andExpect(status().isUnauthorized());
+        submit("/admin/v1/session/login", null).andExpect(status().isNoContent());
+        mvc.perform(get(path + "?days=8").session(session)).andExpect(status().isBadRequest());
+        mvc.perform(get(path + "?appId=missing").session(session)).andExpect(status().isNotFound());
+        jdbc.update("""
+                UPDATE message_outbox SET status='FAILED', due_at=NULL, last_error='HTTP_503',
+                    created_at=DATE(NOW()+INTERVAL 8 HOUR)-INTERVAL 6 DAY-INTERVAL 8 HOUR
+                """);
+        jdbc.update("""
+                INSERT INTO message_outbox(id,event_type,status,due_at,last_error,created_at)
+                VALUES (UUID(),'COST_ALERT','SENT',NULL,NULL,DATE(NOW()+INTERVAL 8 HOUR)-INTERVAL 6 DAY
+                        -INTERVAL 8 HOUR-INTERVAL 1 MICROSECOND),
+                       (UUID(),'COST_ALERT','FAILED',NULL,'HTTP_503',NOW()-INTERVAL 32 DAY),
+                       (UUID(),'COST_ALERT','FAILED',NULL,'private-error',NOW())
+                """);
+        var before = jdbc.queryForList("SELECT * FROM message_outbox ORDER BY id");
+        var result = mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.transport").value("local"))
+                .andExpect(jsonPath("$.backlog.oldestAt").doesNotExist())
+                .andExpect(jsonPath("$.trend.length()").value(7))
+                .andExpect(jsonPath("$.trend[0].failed").value(1))
+                .andExpect(jsonPath("$.trend[1].failed").value(0))
+                .andExpect(jsonPath("$.trend[6].failed").value(1))
+                .andExpect(jsonPath("$.failures[0].code").value("HTTP_503"))
+                .andExpect(jsonPath("$.failures[0].count").value(2))
+                .andExpect(jsonPath("$.failures[1].code").value("UNKNOWN")).andReturn();
+        assertThat(result.getResponse().getContentAsString())
+                .doesNotContain("private-error", "private-operator", "127.0.0.1", id);
+        mvc.perform(get(API + "/failed-count").session(session)).andExpect(content().string("3"));
+        var month = admin.monitor(null, 30);
+        assertThat(month.trend()).hasSize(30);
+        assertThat(month.trend().get(22).sent()).isOne();
+        assertThat(month.trend().get(23).failed()).isOne();
+        assertThat(jdbc.queryForList("SELECT * FROM message_outbox ORDER BY id")).isEqualTo(before);
+        submit(API + "/" + id + "/retry", "{\"retryCount\":0}").andExpect(status().isNoContent());
+        var retried = admin.monitor(null, 7);
+        assertThat(retried.trend().getFirst()).isEqualTo(new MessageDayVO(month.trend().get(23).date(), 0, 0, 1));
+        assertThat(retried.failures()).containsExactly(new MessageFailureVO("HTTP_503", 1), new MessageFailureVO("UNKNOWN", 1));
+        assertThat(retried.backlog().overdue()).isZero();
+        new MessageWorker(queue, transport).dispatch();
+        assertThat(admin.monitor(null, 7).trend().getFirst().sent()).isOne();
+        assertThat(admin.failedCount()).isEqualTo(2);
+    }
+
+    // 区分正常等待、退避、派发超时和租约过期，超时列表与积压汇总口径一致。
+    @Test
+    void overdue() throws Exception {
+        jdbc.update("""
+                INSERT INTO message_outbox (id,event_type,status,claim_id,due_at,created_at,last_error)
+                VALUES (UUID(),'COST_ALERT','PENDING',NULL,NOW()+INTERVAL 5 MINUTE,NOW()-INTERVAL 5 MINUTE,'TIMEOUT'),
+                       (UUID(),'COST_ALERT','PENDING',NULL,NOW()-INTERVAL 2 MINUTE,NOW()-INTERVAL 31 DAY,NULL),
+                       (UUID(),'COST_ALERT','PUBLISHING',UUID(),NOW()+INTERVAL 1 MINUTE,NOW(),NULL),
+                       (UUID(),'COST_ALERT','PUBLISHED',UUID(),NOW()-INTERVAL 1 SECOND,NOW(),NULL),
+                       (UUID(),'COST_ALERT','SENDING',UUID(),NOW()-INTERVAL 1 SECOND,NOW(),NULL)
+                """);
+        var report = admin.monitor(null, 7);
+        assertThat(report.backlog().pending()).isEqualTo(3);
+        assertThat(report.backlog().processing()).isEqualTo(3);
+        assertThat(report.backlog().overdue()).isEqualTo(3);
+        assertThat(report.backlog().oldestAt()).isBefore(report.asOf().minus(Duration.ofDays(30)));
+        assertThat(report.failures()).isEmpty();
+        assertThat(report.trend().stream().mapToLong(MessageDayVO::unfinished).sum()).isEqualTo(5);
+        submit("/admin/v1/session/login", null).andExpect(status().isNoContent());
+        mvc.perform(get(API + "?overdueOnly=true").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(3)).andExpect(jsonPath("$.records.length()").value(3));
+        assertThat(admin.list(Status.PENDING, null, 1, true).records()).singleElement()
+                .satisfies(row -> assertThat(row.createdAt()).isEqualTo(report.backlog().oldestAt()));
+    }
+
+    // 预算版本决定所属应用，监控覆盖全部分页且不混入共享预算。
     @Test
     void applicationFilter() {
         String app = UUID.randomUUID().toString();
@@ -203,13 +279,20 @@ class MessageDeliveryTest {
                     """, alert, i);
             transactions.executeWithoutResult(tx -> outbox.enqueue(Event.COST_ALERT, alert));
         }
-        assertThat(admin.list(null, null, 1).total()).isEqualTo(22);
-        var page = admin.list(Status.PENDING, app, 1);
+        assertThat(admin.list(null, null, 1, false).total()).isEqualTo(22);
+        var page = admin.list(Status.PENDING, app, 1, false);
         assertThat(page.total()).isEqualTo(21);
         assertThat(page.records()).hasSize(20).allMatch(m -> app.equals(m.appId()));
-        var last = admin.list(Status.PENDING, app, 2);
+        var last = admin.list(Status.PENDING, app, 2, false);
         assertThat(last.records()).hasSize(1);
         assertThat(page.records()).doesNotContain(last.records().getFirst());
+        jdbc.update("UPDATE message_outbox SET status='FAILED',due_at=NULL,last_error='NETWORK' WHERE id=?", id);
+        var report = admin.monitor(app, 7);
+        assertThat(report.backlog().pending()).isEqualTo(21);
+        assertThat(report.trend().stream().mapToLong(MessageDayVO::unfinished).sum()).isEqualTo(21);
+        assertThat(report.trend()).allMatch(day -> day.failed() == 0);
+        assertThat(report.failures()).isEmpty();
+        assertThat(admin.failedCount()).isOne();
     }
 
     // 多个实例争抢同一条消息，重复消费与旧回执均不能再次发送或回退状态。

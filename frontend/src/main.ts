@@ -26,6 +26,7 @@ export const sections = [
   { path: '/usage', title: '用量与流水', group: '调用管理', icon: 'ledger', component: Ledger },
   { path: '/cost-analysis', title: '成本分析', group: '成本管理', icon: 'trend', component: () => import('./CostAnalysis.vue') },
   { path: '/cost-budget', title: '成本预算', group: '成本管理', icon: 'budget', component: () => import('./CostBudget.vue') },
+  { path: '/message-monitor', title: '投递监控', group: '成本管理', icon: 'delivery', component: () => import('./MessageMonitor.vue') },
   { path: '/model-costs', title: '模型成本', group: '成本管理', icon: 'costs', component: ModelCosts },
   { path: '/provider-bills', title: '供应商账单', group: '成本管理', icon: 'compare', component: () => import('./ProviderBills.vue') },
   { path: '/statements', title: '日账单', group: '账务管理', icon: 'bill', component: Statements },

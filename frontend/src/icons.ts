@@ -8,6 +8,7 @@ export const paths = {
   trend: 'M3 3v17h18M6 14l5-5 4 3 6-7',
   costs: 'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
   budget: 'M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6M5 13h1m6-7v1m6 6h1',
+  delivery: 'M3 5h18v14H3zM3 6l9 7 9-7',
   compare: 'M3 5h7v14H3zM14 5h7v14h-7zM6 9h1m-1 4h1m10-4h1m-1 4h1',
   upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
   bill: 'M5 21V3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2zM9 9h6m-6 4h4',

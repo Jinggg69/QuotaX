@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, errorMessage } from './api'
 import { formatShanghaiTime } from './billing'
 import { deliveryError, deliveryStates, fetchDeliveries, retryDelivery,
-  type Delivery, type DeliveryPage, type DeliveryStatus } from './messages'
+  type Delivery, type DeliveryPage, type DeliveryFilter } from './messages'
 import BudgetAlertDetail from './BudgetAlertDetail.vue'
 import CopyValue from './CopyValue.vue'
 import Icon from './Icon.vue'
@@ -12,9 +12,9 @@ import Pager from './Pager.vue'
 import SubmitButton from './SubmitButton.vue'
 import { useSuccessFeedback } from './useSuccessFeedback'
 
-const props = defineProps<{ appId: string }>()
+const props = defineProps<{ appId: string; initialFilter?: DeliveryFilter }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
-const status = ref<DeliveryStatus | ''>('')
+const status = ref<DeliveryFilter>(props.initialFilter ?? '')
 const results = ref<DeliveryPage>()
 const selected = ref('')
 const target = ref<Delivery>()
@@ -114,6 +114,7 @@ onBeforeUnmount(() => {
       <div class="ledger-actions">
         <select v-model="status" aria-label="投递状态" @change="filter">
           <option value="">全部状态</option>
+          <option value="OVERDUE">已超时</option>
           <option v-for="(name, state) in deliveryStates" :key="state" :value="state">{{ name }}</option>
         </select>
         <button class="secondary" :disabled="loading" @click="refresh()">
@@ -153,7 +154,8 @@ onBeforeUnmount(() => {
                 </td>
                 <td data-label="更新时间（上海）">
                   <div>{{ formatShanghaiTime(row.updatedAt) }}
-                    <small v-if="row.nextAttemptAt && row.attempts && results.enabled" class="muted">下次尝试<br>{{ formatShanghaiTime(row.nextAttemptAt) }}</small>
+                    <small v-if="status === 'OVERDUE'" class="muted">入队时间<br>{{ formatShanghaiTime(row.createdAt) }}</small>
+                    <small v-else-if="row.nextAttemptAt && row.attempts && results.enabled" class="muted">下次尝试<br>{{ formatShanghaiTime(row.nextAttemptAt) }}</small>
                     <small class="muted"><CopyValue :value="row.id" label="消息编号" compact /></small>
                   </div>
                 </td>

@@ -16,6 +16,7 @@ import Icon from './Icon.vue'
 const names = ref(new Map<string, string>())
 const account = ref<Balance>()
 const report = ref<Overview>()
+const failedMessages = ref(0)
 const refreshId = ref(0)
 const errors = ref<string[]>([])
 const loading = ref(false)
@@ -27,7 +28,7 @@ const groups = computed(() => {
   for (const item of openDifferences.value ?? []) counts.set(item.rule, (counts.get(item.rule) ?? 0) + 1)
   return Array.from(counts, ([rule, count]) => ({ rule, count }))
 })
-const hasUrgent = computed(() => (openDifferences.value?.length ?? 0) > 0 || (report.value?.pending ?? 0) > 0)
+const hasUrgent = computed(() => openDifferences.value?.length || report.value?.pending || failedMessages.value)
 
 const summary = computed(() => report.value && summarizeSpending(report.value, range.value))
 const todayChange = computed(() => {
@@ -39,25 +40,28 @@ const todayChange = computed(() => {
 const wideAmounts = computed(() => [account.value?.available, account.value?.held, summary.value?.today]
   .some(value => String(value ?? '').length > 8))
 
-// 手动刷新时重播图标，各模块独立读取，局部失败时空出对应指标。
+// 独立读取投递失败数和原有工作台指标，局部加载失败不影响其他模块。
 async function load(manual = false) {
   if (manual) refreshId.value++
   loading.value = true
   errors.value = []
-  const [quota, overview, apps] = await Promise.allSettled([
-    api<Balance>('/quota'), api<Overview>('/overview'), api<{ id: string; name: string }[]>('/apps'), refreshOpen(),
+  const [quota, overview, apps, messages] = await Promise.allSettled([
+    api<Balance>('/quota'), api<Overview>('/overview'), api<{ id: string; name: string }[]>('/apps'),
+    api<number>('/messages/failed-count'), refreshOpen(),
   ])
   account.value = quota.status === 'fulfilled' ? quota.value : undefined
   if (account.value) setQuotaBalance(account.value)
   report.value = overview.status === 'fulfilled' ? overview.value : undefined
+  failedMessages.value = messages.status === 'fulfilled' ? messages.value : 0
   if (apps.status === 'fulfilled') names.value = new Map(apps.value.map(app => [app.id, app.name]))
   if (quota.status === 'rejected') errors.value.push('无法读取余额。' + errorMessage(quota.reason))
   if (overview.status === 'rejected') errors.value.push('无法读取运营汇总。' + errorMessage(overview.reason))
   if (apps.status === 'rejected') errors.value.push('应用名称暂不可用，已保留应用编号。')
+  if (messages.status === 'rejected') errors.value.push('无法读取投递失败数，请刷新工作台。')
   loading.value = false
 }
 
-// 登录后读取余额、用量统计和对账待办。
+// 登录后读取余额、用量统计、对账待办和投递提醒。
 onMounted(load)
 </script>
 
@@ -78,7 +82,7 @@ onMounted(load)
   <p v-if="!openDifferences && !loading" class="warning">对账待办加载失败，请刷新工作台。</p>
 
   <div class="board" :aria-busy="loading">
-    <div v-if="hasUrgent" class="urgent-banner" :class="{ differences: openDifferences?.length }" role="status">
+    <div v-if="hasUrgent" class="urgent-banner" :class="{ differences: openDifferences?.length || failedMessages }" role="status">
       <div class="urgent-text">
         <template v-if="openDifferences?.length">
           <strong class="difference-count">{{ openDifferences.length >= 200 ? '200+' : openDifferences.length }} 条对账差异待处理</strong>
@@ -88,12 +92,14 @@ onMounted(load)
           <strong class="pending">{{ report.pending.toLocaleString('zh-CN') }} 笔</strong>调用待核验
           <Hint text="待核验调用不一定已生成对账差异，可在「用量与流水」单独查看。" />
         </span>
+        <strong v-if="failedMessages" class="difference-count">{{ failedMessages.toLocaleString('zh-CN') }} 条预警投递失败</strong>
       </div>
       <div class="urgent-actions">
         <RouterLink v-if="report?.pending" to="/usage?tab=usage&status=PENDING_REVIEW">查看待核验</RouterLink>
         <RouterLink v-if="openDifferences?.length" class="urgent-link" to="/reconciliation?status=OPEN">
           去处理对账
         </RouterLink>
+        <RouterLink v-if="failedMessages" class="urgent-link" to="/message-monitor?status=FAILED">查看失败记录</RouterLink>
       </div>
     </div>
 
@@ -213,7 +219,7 @@ onMounted(load)
 .urgent-text strong, .urgent-link { font-weight: 600; }
 .urgent-detail { color: var(--muted); font-size: .8125rem; }
 .review-count { display: inline-flex; align-items: center; }
-.differences .review-count { padding-left: .75rem; border-left: 1px solid var(--line-strong); }
+.urgent-text > :not(:first-child):not(.urgent-detail) { padding-left: .75rem; border-left: 1px solid var(--line-strong); }
 .urgent-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: .85rem; font-size: .84rem; }
 
 .metrics { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -264,7 +270,7 @@ ol { margin: 0; padding: 0; list-style: none; }
   .metrics.wide > div:nth-child(-n+2) { grid-column: 1 / -1; border-left: 0; padding-left: 0; }
   .urgent-banner { padding: .625rem .75rem; font-size: .8125rem; }
   .urgent-detail { flex-basis: 100%; order: 1; font-size: .75rem; }
-  .differences .review-count { padding-left: .4rem; }
+  .urgent-text > :not(:first-child):not(.urgent-detail) { padding-left: .4rem; }
   .day, .refresh { display: none; }
   .urgent-actions { margin-left: 0; }
 }
