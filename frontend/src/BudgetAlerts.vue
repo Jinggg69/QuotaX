@@ -5,6 +5,7 @@ import { errorMessage } from './api'
 import { formatShanghaiTime } from './billing'
 import { acknowledgeAlert, fetchAlerts, setUnreadBudgetAlerts, type AlertFilter, type AlertPage } from './costBudget'
 import BudgetAlertDetail from './BudgetAlertDetail.vue'
+import MessageDeliveries from './MessageDeliveries.vue'
 import Pager from './Pager.vue'
 import { useSelection } from './useSelection'
 
@@ -13,6 +14,7 @@ const emit = defineEmits<{ day: [date: string, appId: string | null] }>()
 const selection = useSelection()
 const active = ref<AlertFilter>('all')
 const selected = ref('')
+const deliveries = ref(false)
 const empty = { all: '暂无预警记录。', unread: '所有预警均已读。', unresolved: '没有待处理的预警。' }
 const alerts = ref<AlertPage>()
 const loading = ref(false)
@@ -72,10 +74,13 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
   <section aria-labelledby="alerts-title" class="alerts">
     <div class="panel-heading">
       <h2 id="alerts-title">{{ appId ? '当前应用预警' : '全部预警记录' }} <span v-if="alerts" class="muted" aria-live="polite">{{ alerts.unread }} 条未读　{{ alerts.unresolved }} 条待处理</span></h2>
-      <div ref="selection" class="selection segmented" aria-label="预警筛选" role="group">
-        <button :aria-pressed="active === 'all'" @click="filter('all')">全部</button>
-        <button :aria-pressed="active === 'unread'" @click="filter('unread')">仅未读</button>
-        <button :aria-pressed="active === 'unresolved'" @click="filter('unresolved')">待处理</button>
+      <div class="ledger-actions">
+        <div ref="selection" class="selection segmented" aria-label="预警筛选" role="group">
+          <button :aria-pressed="active === 'all'" @click="filter('all')">全部</button>
+          <button :aria-pressed="active === 'unread'" @click="filter('unread')">仅未读</button>
+          <button :aria-pressed="active === 'unresolved'" @click="filter('unresolved')">待处理</button>
+        </div>
+        <button class="quiet" @click="deliveries = true">投递记录</button>
       </div>
     </div>
     <p v-if="error" role="alert" class="error">{{ error }} <button class="quiet" @click="load()">重试</button></p>
@@ -121,6 +126,7 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
       </template>
     </template>
     <BudgetAlertDetail v-if="selected" :id="selected" @close="selected = ''" @changed="load(alerts?.page)" />
+    <MessageDeliveries v-if="deliveries" :app-id="appId" @close="deliveries = false" @changed="load(alerts?.page)" />
   </section>
 </template>
 
