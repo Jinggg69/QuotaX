@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @EnabledIfEnvironmentVariable(named = "QUOTAX_TEST_DB_PASSWORD", matches = ".+")
 class ModelCostMigrationTest {
-    // 将隔离库从 V6 逐步升级至 V11，验证账务、价格和历史预警保持原状。
+    // 将隔离库从 V6 逐步升级至 V12，保留账务和预警且不补发历史通知。
     @Test
     void upgradeFromV6() {
         String database = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
@@ -47,6 +47,8 @@ class ModelCostMigrationTest {
                     """);
             Flyway.configure().dataSource(source).target("10").load().migrate();
             Flyway.configure().dataSource(source).target("11").load().migrate();
+            Flyway.configure().dataSource(source).target("12").load().migrate();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_outbox", Integer.class)).isZero();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_budget WHERE app_id IS NULL", Integer.class))
                     .isEqualTo(2);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cost_alert WHERE resolved_at IS NULL "

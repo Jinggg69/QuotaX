@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.quotax.common.ApiErrorCodes;
+import com.quotax.common.MessageConstants.Event;
 import com.quotax.common.QuotaConstants;
 import com.quotax.pojo.dto.CostBudgetDTO;
 import com.quotax.pojo.entity.CostAlertEntity;
@@ -25,6 +26,7 @@ import com.quotax.pojo.vo.CostBudgetHistoryVO;
 import com.quotax.pojo.vo.CostBudgetVO;
 import com.quotax.server.cost.CostAnalysisService;
 import com.quotax.server.identity.IdentityService;
+import com.quotax.server.message.MessageOutbox;
 import com.quotax.server.providerbilling.ProviderBillService;
 import com.quotax.server.web.ApiException;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,17 +43,19 @@ public class CostBudgetService {
     private final CostAnalysisService costs;
     private final ProviderBillService bills;
     private final IdentityService identity;
+    private final MessageOutbox outbox;
     private final Clock clock;
     private final boolean autoScanEnabled;
 
-    // 复用应用校验、成本分析的上海调用日及供应商整日确认规则。
+    // 复用应用与成本校验规则，注入与预算共用事务的消息服务。
     CostBudgetService(CostBudgetMapper mapper, CostAnalysisService costs, ProviderBillService bills, Clock clock,
-                      IdentityService identity,
+                      IdentityService identity, MessageOutbox outbox,
                       @Value("${quotax.cost-budget.scan-enabled:true}") boolean autoScanEnabled) {
         this.mapper = mapper;
         this.costs = costs;
         this.bills = bills;
         this.identity = identity;
+        this.outbox = outbox;
         this.clock = clock.withZone(QuotaConstants.BOOKING_ZONE);
         this.autoScanEnabled = autoScanEnabled;
     }
@@ -188,7 +192,7 @@ public class CostBudgetService {
         return amount.compareTo(threshold) >= 0 ? Level.WARNING : null;
     }
 
-    // 首次越线时原子保存预警和来源，重复扫描不重写证据或重新打开已读项。
+    // 首次越线时原子保存预警、来源和消息，重复扫描不再入队。
     private void evaluate(LocalDate day, CostBudgetEntity policy, Basis basis, BigDecimal amount, Integer billVersion,
                           List<CostAlertThresholdEntity> history) {
         if (!policy.enabled() || amount == null) return;
@@ -204,6 +208,7 @@ public class CostBudgetService {
             var sources = costs.alertSources(day, policy.appId());
             if (!sources.isEmpty()) mapper.addSources(id, sources);
         }
+        outbox.enqueue(Event.COST_ALERT, id);
     }
 
     // 限定查询与补查的调用日范围。

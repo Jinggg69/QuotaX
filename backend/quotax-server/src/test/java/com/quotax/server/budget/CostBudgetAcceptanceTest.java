@@ -42,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.username=quotax_test", "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
         "quotax.operator.username=operator", "quotax.operator.password=test-only", "quotax.provider.type=mock",
         "quotax.rate-limit.enabled=false", "quotax.recovery.enabled=false", "quotax.cost-budget.scan-enabled=false",
-        "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false"
+        "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false", "quotax.messages.enabled=false"
 })
 class CostBudgetAcceptanceTest {
     private static final String DB = "quotax_test_" + UUID.randomUUID().toString().replace("-", "");
@@ -298,7 +298,7 @@ class CostBudgetAcceptanceTest {
                 .andExpect(status().isBadRequest());
     }
 
-    // 核对鉴权、版本冲突、阈值升级、区间报表、并发处置和应用隔离。
+    // 核对鉴权、版本、预算、并发处置及应用隔离，关闭异步消息时仍正常产生站内预警。
     @Test
     void budgetLifecycle() throws Exception {
         try {
@@ -359,6 +359,7 @@ class CostBudgetAcceptanceTest {
             verifyRankedSources();
             verifyHistory();
             verifyApplicationScope();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_outbox", Integer.class)).isZero();
             assertThat(jdbc.queryForMap("SELECT * FROM quota_account")).isEqualTo(account);
         } finally {
             assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(DB);

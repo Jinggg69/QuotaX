@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.datasource.username=quotax_test", "spring.datasource.password=${QUOTAX_TEST_DB_PASSWORD}",
         "quotax.operator.username=operator", "quotax.operator.password=test-only", "quotax.provider.type=mock",
         "quotax.rate-limit.enabled=false", "quotax.recovery.enabled=false", "quotax.cost-budget.scan-enabled=false",
-        "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false"
+        "quotax.billing.enabled=false", "quotax.reconciliation.enabled=false", "quotax.messages.enabled=true"
 })
 @Transactional
 class ApplicationBudgetTest {
@@ -79,7 +80,7 @@ class ApplicationBudgetTest {
         jdbc.update("INSERT INTO model_cost (request_id, amount) VALUES ('a1',8), ('a2',9), ('b1',16)");
     }
 
-    // 共享预算与两个应用同时越线时分别留存证据，禁止合并不同范围的模型。
+    // 共享与应用预算越线时分别留存证据，重复扫描只为每条新预警入队一次。
     @Test
     void independentThresholdsAndSources() {
         jdbc.update("""
@@ -92,6 +93,10 @@ class ApplicationBudgetTest {
         budgets.scan();
         var all = alerts.alerts(false, false, 1, null);
         assertThat(all.records()).hasSize(4);
+        assertThat(jdbc.queryForList("""
+                SELECT id FROM message_outbox WHERE event_type='COST_ALERT' AND status='PENDING'
+                    AND attempts=0 AND due_at IS NOT NULL
+                """, String.class)).containsExactlyInAnyOrderElementsOf(all.records().stream().map(CostAlertVO::id).toList());
         assertThat(all.records()).filteredOn(row -> row.appId() == null).singleElement()
                 .satisfies(row -> assertThat(alerts.detail(row.id()).models()).hasSize(2));
         var daily = alerts.alerts(false, false, 1, "a");
@@ -109,6 +114,20 @@ class ApplicationBudgetTest {
         assertThat(alerts.alerts(false, false, 1, "b").records().getFirst().level()).isEqualTo(Level.LIMIT);
         assertThat(budgets.report(DAY, null).estimated().amountCny()).isEqualTo("24");
         assertThat(budgets.report(DAY, "a").estimated().amountCny()).isEqualTo("8");
+    }
+
+    // 保存、手动补查和扫描复用同一事件，事务回滚后不能留下孤立消息。
+    @Test
+    void rollbackRemovesAlertAndMessage() {
+        budgets.save("ops", new CostBudgetDTO(0, "10", 80, true), "a");
+        budgets.check(DAY, "a");
+        budgets.scan();
+        assertThat(alerts.unread()).isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_outbox", Integer.class)).isOne();
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+        assertThat(alerts.unread()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_outbox", Integer.class)).isZero();
     }
 
     // 共享预算和其他应用暂停时，单应用仍能触发，供应商确认金额不会进入应用。
